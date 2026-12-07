@@ -47,4 +47,27 @@ These have working defaults: `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_REGION`, `MAX_U
 
 Check http://localhost:8001/health, or browse the API docs at http://localhost:8001/docs.
 
-Run the tests with `pytest`.
+## Search
+
+`GET /search?q=...` searches the text of your processed documents. It needs a login token,
+and also takes `limit` (default 10, max 50) and `offset`.
+
+| To find | `q` | Request |
+| --- | --- | --- |
+| Pages with all the words | `annual report` | `/search?q=annual+report` |
+| An exact phrase | `"annual report"` | `/search?q=%22annual+report%22` |
+| Either word | `invoice OR receipt` | `/search?q=invoice+OR+receipt` |
+| Pages without a word | `invoice -draft` | `/search?q=invoice+-draft` |
+
+```powershell
+$headers = @{ Authorization = "Bearer $token" }   # the access_token from /auth/login
+Invoke-RestMethod "http://localhost:8001/search?q=annual+report" -Headers $headers
+```
+
+All the words have to be on the same page. Likewise, `-word` only excludes pages with that
+word, so a document can still match on its other pages.
+
+## Tests
+
+Run the tests with `pytest`. The search tests use a separate `docuvault_test` database, and
+are skipped if Postgres isn't running (`pytest -m "not postgres"` leaves them out).

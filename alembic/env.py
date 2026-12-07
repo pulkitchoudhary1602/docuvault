@@ -14,15 +14,30 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+# The search tests set this, to migrate their own database instead.
+database_url = config.attributes.get("database_url", settings.DATABASE_URL)
+
+# In the database but not in the models, because they only work in Postgres.
+UNMAPPED = {
+    ("column", "search_vector"),
+    ("index", "ix_document_pages_search_vector"),
+}
+
+
+def include_object(object, name, type_, reflected, compare_to):
+    """Stop autogenerate from dropping the things in UNMAPPED."""
+    return not (reflected and compare_to is None and (type_, name) in UNMAPPED)
+
 
 def run_migrations_offline() -> None:
     """Print the migration SQL without connecting to a database (--sql)."""
     context.configure(
-        url=settings.DATABASE_URL,
+        url=database_url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        include_object=include_object,
     )
 
     with context.begin_transaction():
@@ -31,13 +46,14 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     """Connect to the database and run the migrations."""
-    connectable = create_engine(settings.DATABASE_URL, poolclass=pool.NullPool)
+    connectable = create_engine(database_url, poolclass=pool.NullPool)
 
     with connectable.connect() as connection:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
             compare_type=True,
+            include_object=include_object,
         )
 
         with context.begin_transaction():
