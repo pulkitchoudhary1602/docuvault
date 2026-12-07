@@ -28,6 +28,7 @@ from app.core.redis import get_redis
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app as fastapi_app
+from app.services.notifications import InMemoryEventBus, get_event_bus
 from app.services.storage import get_storage
 from app.tasks.documents import process_document
 
@@ -89,6 +90,11 @@ def redis_client(redis_server):
 
 
 @pytest.fixture
+def bus():
+    return InMemoryEventBus()
+
+
+@pytest.fixture
 def queued(monkeypatch):
     """Replaces the task queue: collects document ids instead of using Redis."""
     document_ids = []
@@ -97,7 +103,7 @@ def queued(monkeypatch):
 
 
 @pytest.fixture
-def client(db_sessionmaker, storage, queued, redis_client):
+def client(db_sessionmaker, storage, queued, redis_client, bus):
     def override_get_db():
         db = db_sessionmaker()
         try:
@@ -108,5 +114,6 @@ def client(db_sessionmaker, storage, queued, redis_client):
     fastapi_app.dependency_overrides[get_db] = override_get_db
     fastapi_app.dependency_overrides[get_storage] = lambda: storage
     fastapi_app.dependency_overrides[get_redis] = lambda: redis_client
+    fastapi_app.dependency_overrides[get_event_bus] = lambda: bus
     yield TestClient(fastapi_app)
     fastapi_app.dependency_overrides.clear()

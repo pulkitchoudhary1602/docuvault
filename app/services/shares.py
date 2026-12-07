@@ -9,6 +9,12 @@ from app.models import Document, DocumentShare
 from app.services.access import DocumentNotFoundError
 from app.services.auth import get_user_by_email
 from app.services.cache import bump_search_version
+from app.services.notifications import (
+    DOCUMENT_SHARE_REVOKED,
+    DOCUMENT_SHARED,
+    EventBus,
+    publish_event,
+)
 
 
 class UserNotFoundError(Exception):
@@ -34,7 +40,12 @@ def find_share(
 
 
 def share_document(
-    db: Session, redis: Redis, document: Document, email: str, permission: str
+    db: Session,
+    redis: Redis,
+    bus: EventBus,
+    document: Document,
+    email: str,
+    permission: str,
 ) -> tuple[DocumentShare, bool]:
     """Create or update a share. Returns the share and whether it is new."""
     grantee = get_user_by_email(db, email)
@@ -43,6 +54,12 @@ def share_document(
     if grantee.id == document.owner_id:
         raise ShareWithSelfError
     document_id, grantee_id = document.id, grantee.id
+    event_data = {
+        "document_id": str(document_id),
+        "filename": document.filename,
+        "permission": permission,
+        "shared_by": document.owner.email,
+    }
 
     share = find_share(db, document_id, grantee_id)
     created = share is None
@@ -63,6 +80,7 @@ def share_document(
         db.commit()
     db.refresh(share)
     bump_search_version(redis, grantee_id)
+    publish_event(bus, grantee_id, DOCUMENT_SHARED, event_data)
     return share, created
 
 
@@ -78,14 +96,23 @@ def list_shares(db: Session, document_id: uuid.UUID) -> list[DocumentShare]:
 
 
 def remove_share(
-    db: Session, redis: Redis, document_id: uuid.UUID, user_id: uuid.UUID
+    db: Session,
+    redis: Redis,
+    bus: EventBus,
+    document: Document,
+    user_id: uuid.UUID,
+    *,
+    revoked_by_owner: bool,
 ) -> None:
-    share = find_share(db, document_id, user_id)
+    share = find_share(db, document.id, user_id)
     if share is None:
         raise ShareNotFoundError
+    event_data = {"document_id": str(document.id), "filename": document.filename}
     db.delete(share)
     db.commit()
     bump_search_version(redis, user_id)
+    if revoked_by_owner:  # not when users remove their own share
+        publish_event(bus, user_id, DOCUMENT_SHARE_REVOKED, event_data)
 
 
 def list_shared_with(

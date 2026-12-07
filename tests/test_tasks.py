@@ -12,10 +12,11 @@ from tests.test_extraction import make_pdf
 
 
 @pytest.fixture(autouse=True)
-def use_test_services(monkeypatch, db_sessionmaker, storage, redis_client):
+def use_test_services(monkeypatch, db_sessionmaker, storage, redis_client, bus):
     monkeypatch.setattr(tasks, "SessionLocal", db_sessionmaker)
     monkeypatch.setattr(tasks, "get_storage", lambda: storage)
     monkeypatch.setattr(tasks, "get_redis", lambda: redis_client)
+    monkeypatch.setattr(tasks, "get_event_bus", lambda: bus)
 
 
 @pytest.fixture
@@ -213,6 +214,46 @@ def test_finishing_invalidates_cached_searches(
 )
 def test_redis_down(add_document, get_document, redis_server, data, status):
     redis_server.connected = False
+    document_id = add_document(data)
+
+    process_document(str(document_id))
+
+    assert get_document(document_id).status == status
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (b"hello", {"status": "ready", "page_count": 1, "error_message": None}),
+        (
+            b" ",
+            {
+                "status": "failed",
+                "page_count": None,
+                "error_message": "No text found in the file",
+            },
+        ),
+    ],
+)
+def test_owner_is_notified_once(add_document, get_document, bus, data, expected):
+    document_id = add_document(data)
+
+    process_document(str(document_id))
+
+    [(user_id, event)] = bus.published
+    assert user_id == get_document(document_id).owner_id
+    assert event["type"] == "document.processed"
+    assert event["data"] == {
+        "document_id": str(document_id), "filename": "file", **expected,
+    }
+
+
+@pytest.mark.parametrize(("data", "status"), [(b"hello", "ready"), (b" ", "failed")])
+def test_event_bus_down(add_document, get_document, bus, monkeypatch, data, status):
+    def failing_publish(user_id, message):
+        raise ConnectionError("bus is down")
+
+    monkeypatch.setattr(bus, "publish", failing_publish)
     document_id = add_document(data)
 
     process_document(str(document_id))

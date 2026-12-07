@@ -37,6 +37,7 @@ from app.services.access import (
     InsufficientAccessError,
     get_document_for_user,
 )
+from app.services.notifications import EventBus, get_event_bus
 from app.services.storage import StorageService, get_storage
 
 DOWNLOAD_URL_SECONDS = 300
@@ -45,6 +46,7 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 Db = Annotated[Session, Depends(get_db)]
+Bus = Annotated[EventBus, Depends(get_event_bus)]
 RedisClient = Annotated[Redis, Depends(get_redis)]
 Storage = Annotated[StorageService, Depends(get_storage)]
 
@@ -197,11 +199,12 @@ def share_document(
     response: Response,
     db: Db,
     redis: RedisClient,
+    bus: Bus,
 ):
     document, _ = document_access
     try:
         share, created = share_service.share_document(
-            db, redis, document, data.email, data.permission
+            db, redis, bus, document, data.email, data.permission
         )
     except share_service.UserNotFoundError as exc:
         raise HTTPException(
@@ -235,12 +238,15 @@ def remove_share(
     user: CurrentUser,
     db: Db,
     redis: RedisClient,
+    bus: Bus,
 ):
     # Anyone may remove their own share, but only the owner may remove others.
     required: Access = "view" if user_id == user.id else "owner"
-    load_document(db, user, document_id, required)
+    document, access = load_document(db, user, document_id, required)
     try:
-        share_service.remove_share(db, redis, document_id, user_id)
+        share_service.remove_share(
+            db, redis, bus, document, user_id, revoked_by_owner=access == "owner"
+        )
     except share_service.ShareNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Share not found"

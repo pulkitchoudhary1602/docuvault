@@ -89,6 +89,68 @@ shared with you.
 exist. A 403 would reveal that it does. Once a document is shared with you, you already know
 it exists, so doing more than you're allowed to gives an honest 403.
 
+## Real-time notifications
+
+Open http://localhost:8001/demo to try it: log in, upload a file, and watch the events.
+
+```
+worker or API  --publish-->  Redis pub/sub  --subscribe-->  API  --WebSocket-->  browser
+                        (notifications:{user_id})       (/ws/notifications)
+```
+
+Redis is in the middle because the worker is a separate process, which can't reach the
+browser's connection itself.
+
+| Event | Sent to | When | `data` |
+| --- | --- | --- | --- |
+| `document.processed` | Owner | Processing ends (ready or failed) | `document_id`, `filename`, `status`, `page_count`, `error_message` |
+| `document.shared` | Grantee | Shared, or permission changed | `document_id`, `filename`, `permission`, `shared_by` |
+| `document.share_revoked` | Grantee | The owner removes the share | `document_id`, `filename` |
+
+```json
+{
+  "id": "0b0f5e0e-6f0c-4c1e-9a55-0d8f7d3c2b11",
+  "type": "document.processed",
+  "timestamp": "2026-01-31T12:00:00.000000+00:00",
+  "data": {
+    "document_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    "filename": "report.pdf",
+    "status": "ready",
+    "page_count": 12,
+    "error_message": null
+  }
+}
+```
+
+The other events look the same, with different `data`:
+
+```json
+{"document_id": "...", "filename": "report.pdf", "permission": "view", "shared_by": "alice@example.com"}
+{"document_id": "...", "filename": "report.pdf"}
+```
+
+**Logging in.** Browsers can't set an `Authorization` header on a WebSocket, and a token in
+the URL would end up in logs. So the client sends the token as its first message, within
+5 seconds:
+
+```
+client: {"type": "auth", "token": "<access token>"}
+server: {"type": "ready", "user_id": "..."}
+```
+
+After that, the client can send `{"type": "ping"}` to get `{"type": "pong"}`.
+
+| Close code | Meaning |
+| --- | --- |
+| 4400 | The client sent something that isn't a JSON object |
+| 4401 | Login failed |
+| 4429 | Too many connections (5 per user) |
+| 1011 | Server error, for example Redis is down |
+
+**Trade-off.** Pub/sub is fire-and-forget: Redis doesn't keep events, so a user who is offline
+misses them. After reconnecting, get the current state with `GET /documents` and
+`GET /documents/shared-with-me`.
+
 ## Caching and rate limiting
 
 Both use Redis (database 1). If Redis is down, they are skipped with a warning in the log.

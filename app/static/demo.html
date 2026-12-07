@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DocuVault demo</title>
+<style>
+  [hidden] { display: none !important; }
+  body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem;
+         font: 16px/1.5 system-ui, sans-serif; color: #222; background: #f5f6f8; }
+  section { margin-bottom: 1rem; padding: 1rem 1.25rem; background: #fff;
+            border: 1px solid #dde0e5; border-radius: 8px; }
+  h1 { font-size: 1.5rem; }
+  h2 { margin: 0 0 .75rem; font-size: 1.1rem; }
+  form, .row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+  .row { justify-content: space-between; align-items: center; }
+  label { display: grid; gap: .25rem; font-size: .9rem; }
+  input, button { padding: .45rem .7rem; font: inherit;
+                  border: 1px solid #b8bec8; border-radius: 6px; }
+  button { color: #fff; background: #2457c5; border-color: #2457c5; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  button.secondary { color: #222; background: #fff; border-color: #b8bec8; }
+  ol { margin: 0; padding: 0; list-style: none; }
+  li { padding: .5rem 0; border-top: 1px solid #eceef1; overflow-wrap: anywhere; }
+  time { margin-right: .5rem; color: #666; font-size: .85rem; }
+  li div { font-size: .95rem; }
+  #message:empty { display: none; }
+</style>
+</head>
+<body>
+<h1>DocuVault demo</h1>
+
+<section id="login-section">
+  <h2>Log in</h2>
+  <form id="login-form" method="post">
+    <label>Email <input id="email" type="email" autocomplete="username" required></label>
+    <label>Password
+      <input id="password" type="password" autocomplete="current-password" required>
+    </label>
+    <button>Log in</button>
+  </form>
+</section>
+
+<section id="account-section" hidden>
+  <div class="row">
+    <span>Notifications: <strong id="status" role="status"></strong></span>
+    <button id="logout" class="secondary" type="button">Log out</button>
+  </div>
+</section>
+
+<section id="upload-section" hidden>
+  <h2>Upload a document</h2>
+  <form id="upload-form" method="post">
+    <label>PDF, TXT or DOCX
+      <input id="file" type="file" accept=".pdf,.txt,.docx" required>
+    </label>
+    <button>Upload</button>
+  </form>
+</section>
+
+<p id="message" role="alert"></p>
+
+<section id="log-section" hidden>
+  <h2>Events</h2>
+  <p id="empty">No events yet.</p>
+  <ol id="log"></ol>
+</section>
+
+<script>
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+
+let token = null;   // only kept in memory, so it's gone when the page is closed
+let socket = null;
+
+function showMessage(text) {
+  $("message").textContent = text;
+}
+
+function showLoggedIn(loggedIn) {
+  $("login-section").hidden = loggedIn;
+  for (const id of ["account-section", "upload-section", "log-section"]) {
+    $(id).hidden = !loggedIn;
+  }
+}
+
+// Calls the API, and returns the JSON response or throws an error with a message.
+async function callApi(path, options) {
+  const response = await fetch(path, options);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof body.detail === "string" ? body.detail : `Error ${response.status}`
+    );
+  }
+  return body;
+}
+
+// Disables the form's button while the action runs, and shows any error.
+function onSubmit(form, action) {
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = form.querySelector("button");
+    button.disabled = true;
+    showMessage("");
+    try {
+      await action();
+    } catch (error) {
+      showMessage(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+onSubmit($("login-form"), async () => {
+  const body = await callApi("/auth/login", {
+    method: "POST",
+    body: new URLSearchParams({
+      username: $("email").value,
+      password: $("password").value,
+    }),
+  });
+  token = body.access_token;
+  $("password").value = "";
+  showLoggedIn(true);
+  connect();
+});
+
+onSubmit($("upload-form"), async () => {
+  const data = new FormData();
+  data.append("file", $("file").files[0]);
+  const uploaded = await callApi("/documents", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: data,
+  });
+  $("upload-form").reset();
+  showMessage(uploaded.status === "failed"
+    ? `Uploaded ${uploaded.filename}, but: ${uploaded.error_message}`
+    : `Uploaded ${uploaded.filename}. The result will appear under Events.`);
+});
+
+$("logout").addEventListener("click", () => {
+  const oldSocket = socket;
+  socket = null;
+  token = null;
+  if (oldSocket) oldSocket.close();
+  $("log").replaceChildren();
+  $("empty").hidden = false;
+  showMessage("");
+  showLoggedIn(false);
+});
+
+function connect() {
+  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${scheme}//${location.host}/ws/notifications`);
+  socket = ws;
+  $("status").textContent = "connecting...";
+
+  ws.addEventListener("open", () => {
+    if (ws === socket) ws.send(JSON.stringify({ type: "auth", token }));
+  });
+  ws.addEventListener("message", (message) => {
+    if (ws !== socket) return;   // logged out meanwhile
+    const event = JSON.parse(message.data);
+    if (event.type === "ready") {
+      $("status").textContent = "connected";
+    } else if (event.type !== "pong") {
+      addToLog(event);
+    }
+  });
+  ws.addEventListener("close", (event) => {
+    if (ws !== socket) return;
+    const reason = event.reason ? `: ${event.reason}` : "";
+    $("status").textContent = `disconnected (${event.code}${reason})`;
+  });
+}
+
+// Keeps the connection from being closed for inactivity.
+setInterval(() => {
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ type: "ping" }));
+  }
+}, 30000);
+
+function summarize({ type, data }) {
+  switch (type) {
+    case "document.processed":
+      return data.status === "ready"
+        ? `${data.filename} is ready (pages: ${data.page_count})`
+        : `${data.filename} failed: ${data.error_message}`;
+    case "document.shared":
+      return `${data.shared_by} shared ${data.filename} with you (${data.permission})`;
+    case "document.share_revoked":
+      return `${data.filename} is no longer shared with you`;
+    default:
+      return "";
+  }
+}
+
+// Only uses textContent, so text in an event is never treated as HTML.
+function addToLog(event) {
+  const time = document.createElement("time");
+  time.dateTime = event.timestamp;
+  time.textContent = new Date(event.timestamp).toLocaleTimeString();
+  const type = document.createElement("strong");
+  type.textContent = event.type;
+  const summary = document.createElement("div");
+  summary.textContent = summarize(event);
+  const item = document.createElement("li");
+  item.append(time, type, summary);
+  $("log").prepend(item);
+  $("empty").hidden = true;
+}
+</script>
+</body>
+</html>

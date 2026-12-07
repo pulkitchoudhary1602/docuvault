@@ -5,12 +5,18 @@ from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import delete
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
+from sqlalchemy.orm import Session
 
 from app.core.redis import get_redis
 from app.db.session import SessionLocal
 from app.models import Document, DocumentPage
 from app.services.cache import bump_document_audience
 from app.services.extraction import ExtractionError, extract_pages
+from app.services.notifications import (
+    DOCUMENT_PROCESSED,
+    get_event_bus,
+    publish_event,
+)
 from app.services.storage import get_storage
 from app.tasks.celery_app import celery_app
 
@@ -82,21 +88,16 @@ def extract_and_save(document_id: uuid.UUID) -> None:
         if document is None or document.status == "ready":
             logger.info("Document %s: deleted or already processed", document_id)
             return
-        with bump_document_audience(db, get_redis(), document):
-            db.execute(
-                delete(DocumentPage).where(DocumentPage.document_id == document_id)
-            )
-            db.add_all(
-                DocumentPage(
-                    document_id=document_id, page_number=number, content=content
-                )
-                for number, content in enumerate(pages, start=1)
-                if content
-            )
-            document.page_count = len(pages)
-            document.status = "ready"
-            document.error_message = None
-            db.commit()  # everything above is one transaction
+        db.execute(delete(DocumentPage).where(DocumentPage.document_id == document_id))
+        db.add_all(
+            DocumentPage(document_id=document_id, page_number=number, content=content)
+            for number, content in enumerate(pages, start=1)
+            if content
+        )
+        document.page_count = len(pages)
+        document.status = "ready"
+        document.error_message = None
+        commit_final_status(db, document)  # everything above is one transaction
     logger.info("Document %s: ready", document_id)
 
 
@@ -105,7 +106,21 @@ def mark_failed(document_id: str, message: str) -> None:
         document = db.get(Document, uuid.UUID(document_id), with_for_update=True)
         if document is None or document.status == "ready":
             return
-        with bump_document_audience(db, get_redis(), document):
-            document.status = "failed"
-            document.error_message = message
-            db.commit()
+        document.status = "failed"
+        document.error_message = message
+        commit_final_status(db, document)
+
+
+def commit_final_status(db: Session, document: Document) -> None:
+    """Commit, then invalidate cached searches and notify the owner."""
+    owner_id = document.owner_id
+    data = {
+        "document_id": str(document.id),
+        "filename": document.filename,
+        "status": document.status,
+        "page_count": document.page_count,
+        "error_message": document.error_message,
+    }
+    with bump_document_audience(db, get_redis(), document):
+        db.commit()
+    publish_event(get_event_bus(), owner_id, DOCUMENT_PROCESSED, data)
