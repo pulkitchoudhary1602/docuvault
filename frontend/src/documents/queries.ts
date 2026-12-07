@@ -3,6 +3,7 @@ import * as api from '../api/documents'
 import type { DocumentRead, Page } from '../api/types'
 import { useToast } from '../components/useToast'
 import { errorText } from '../lib/errors'
+import { openInNewTab } from '../lib/openInNewTab'
 
 export const PAGE_SIZE = 10
 const POLL_INTERVAL_MS = 3000
@@ -109,14 +110,4 @@ export function useDownloadDocument() {
     onError: (error, document) =>
       toast.error(`Couldn’t download ${document.filename}: ${errorText(error)}`),
   })
-}
-
-function openInNewTab(url: string) {
-  // Never open something like "javascript:...".
-  if (!/^https?:\/\//i.test(url)) throw new Error('The download link is invalid.')
-  const link = window.document.createElement('a')
-  link.href = url
-  link.target = '_blank'
-  link.rel = 'noopener noreferrer'
-  link.click()
 }

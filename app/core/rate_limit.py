@@ -45,6 +45,10 @@ class LocalCounter:
             self.counts[key] = self.counts.get(key, 0) + 1
             return self.counts[key]
 
+    def get_count(self, key: str, window_start: int) -> int:
+        with self._lock:
+            return self.counts.get(key, 0) if window_start == self.window_start else 0
+
 
 local_counter = LocalCounter()
 
@@ -69,12 +73,31 @@ def rate_limit(
         )
 
     def limit_by_ip(request: Request, redis: RedisClient) -> None:
-        ip = request.client.host if request.client else "unknown"
         check_rate_limit(
-            request, redis, name, limit_setting, ip, local_fallback
+            request, redis, name, limit_setting, get_client_ip(request), local_fallback
         )
 
     return limit_by_user if per_user else limit_by_ip
+
+
+def get_client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def get_window() -> tuple[int, int, int]:
+    """Return the time now, and when the current window starts and ends."""
+    now = int(current_time())
+    window = settings.RATE_LIMIT_WINDOW_SECONDS
+    window_start = now - now % window
+    return now, window_start, window_start + window
+
+
+def too_many_requests(now: int, window_end: int) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Too many requests, try again later",
+        headers={"Retry-After": str(window_end - now)},
+    )
 
 
 def check_rate_limit(
@@ -91,9 +114,7 @@ def check_rate_limit(
 
     limit: int = getattr(settings, limit_setting)
     window = settings.RATE_LIMIT_WINDOW_SECONDS
-    now = int(current_time())
-    window_start = now - now % window
-    window_end = window_start + window
+    now, window_start, window_end = get_window()
 
     try:
         count = count_request(
@@ -112,11 +133,54 @@ def check_rate_limit(
         "X-RateLimit-Reset": str(window_end),
     }
     if count > limit:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many requests, try again later",
-            headers={"Retry-After": str(window_end - now)},
-        )
+        raise too_many_requests(now, window_end)
+
+
+class FailureLimit:
+    """Limits failed requests per IP address and window, to stop guessing.
+
+    Call check() first, and count_failure() if the request fails. Both raise 429.
+    If Redis is down, each process counts by itself.
+    """
+
+    def __init__(self, name: str, limit_setting: str) -> None:
+        self.name = name
+        self.limit_setting = limit_setting
+
+    @property
+    def limit(self) -> int:
+        return getattr(settings, self.limit_setting)
+
+    def check(self, request: Request, redis: Redis) -> None:
+        if not settings.RATE_LIMIT_ENABLED:
+            return
+        now, window_start, window_end = get_window()
+        key = f"{self.name}:{get_client_ip(request)}"
+        try:
+            count = int(redis.get(f"ratelimit:{key}:{window_start}") or 0)
+        except REDIS_ERRORS as exc:
+            log_redis_error(logger, "Rate limiting without Redis", exc)
+            count = local_counter.get_count(key, window_start)
+        if count >= self.limit:
+            raise too_many_requests(now, window_end)
+
+    def count_failure(self, request: Request, redis: Redis) -> None:
+        if not settings.RATE_LIMIT_ENABLED:
+            return
+        now, window_start, window_end = get_window()
+        key = f"{self.name}:{get_client_ip(request)}"
+        try:
+            count = count_request(
+                redis,
+                f"ratelimit:{key}:{window_start}",
+                settings.RATE_LIMIT_WINDOW_SECONDS,
+            )
+        except REDIS_ERRORS as exc:
+            log_redis_error(logger, "Rate limiting without Redis", exc)
+            count = local_counter.count_request(key, window_start)
+        # Requests at the same time may all have passed check().
+        if count > self.limit:
+            raise too_many_requests(now, window_end)
 
 
 def count_request(redis: Redis, key: str, expire_seconds: int) -> int:

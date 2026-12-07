@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ToastContext, type Toasts } from './useToast'
+import { createPortal } from 'react-dom'
+import { ToastContext, ToastHostContext, type Toasts } from './useToast'
 
 const DISMISS_AFTER_MS = 5000
 
@@ -11,6 +12,7 @@ interface ToastData {
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastData[]>([])
+  const [host, setHost] = useState<HTMLElement | null>(null)
   const nextId = useRef(1)
 
   const dismiss = useCallback((id: number) => {
@@ -28,18 +30,22 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  // Always there, because screen readers only notice changes inside it.
+  const list = (
+    <div
+      aria-live="polite"
+      className="pointer-events-none fixed inset-x-4 bottom-4 z-10 flex flex-col items-end gap-2"
+    >
+      {items.map((item) => (
+        <ToastItem key={item.id} toast={item} onDismiss={dismiss} />
+      ))}
+    </div>
+  )
+
   return (
     <ToastContext value={toasts}>
-      {children}
-      {/* Always there, because screen readers only notice changes inside it. */}
-      <div
-        aria-live="polite"
-        className="pointer-events-none fixed inset-x-4 bottom-4 z-10 flex flex-col items-end gap-2"
-      >
-        {items.map((item) => (
-          <ToastItem key={item.id} toast={item} onDismiss={dismiss} />
-        ))}
-      </div>
+      <ToastHostContext value={setHost}>{children}</ToastHostContext>
+      {host ? createPortal(list, host) : list}
     </ToastContext>
   )
 }

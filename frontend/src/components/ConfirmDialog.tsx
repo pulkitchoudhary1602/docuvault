@@ -1,4 +1,5 @@
-import { useId, useLayoutEffect, useRef } from 'react'
+import { useId } from 'react'
+import Modal from './Modal'
 
 interface Props {
   title: string
@@ -11,32 +12,20 @@ interface Props {
 }
 
 export default function ConfirmDialog(props: Props) {
-  const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
 
-  // showModal keeps the focus inside, and close gives it back to where it was.
-  useLayoutEffect(() => {
-    const dialog = ref.current
-    dialog?.showModal()
-    return () => dialog?.close()
-  }, [])
-
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby={`${id}-title`}
-      aria-describedby={`${id}-message`}
-      className="m-auto w-full max-w-md rounded-lg bg-white p-6 text-left text-ink backdrop:bg-ink/50"
-      // The Escape key
-      onCancel={(event) => {
-        event.preventDefault()
+    <Modal
+      labelledBy={`${id}-title`}
+      describedBy={`${id}-message`}
+      onClose={() => {
         if (!props.pending) props.onCancel()
       }}
     >
       <h2 id={`${id}-title`} className="mb-2 text-lg font-bold break-words">
         {props.title}
       </h2>
-      <p id={`${id}-message`} className="mb-6">
+      <p id={`${id}-message`} className="mb-6 break-words">
         {props.message}
       </p>
       <div className="flex justify-end gap-3">
@@ -57,6 +46,6 @@ export default function ConfirmDialog(props: Props) {
           {props.pending ? props.pendingLabel : props.confirmLabel}
         </button>
       </div>
-    </dialog>
+    </Modal>
   )
 }

@@ -83,3 +83,27 @@ export interface ValidationIssue {
   loc: (string | number)[]
   msg: string
 }
+
+/** What a document's owner can let others do. */
+export type Permission = Exclude<Access, 'owner'>
+
+export interface Share {
+  user_id: string
+  email: string
+  permission: Permission
+  created_at: string
+}
+
+/** Whether anyone with the link can download a document. */
+export interface DocumentLink {
+  enabled: boolean
+  token: string | null
+}
+
+/** What people without an account can see. */
+export interface PublicDocument {
+  filename: string
+  content_type: string
+  size_bytes: number
+  created_at: string
+}

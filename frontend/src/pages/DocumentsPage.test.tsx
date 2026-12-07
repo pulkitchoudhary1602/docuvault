@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/client'
 import * as api from '../api/documents'
 import type { DocumentRead, Page } from '../api/types'
+import { AuthContext, type Auth } from '../auth/useAuth'
 import { ToastProvider } from '../components/Toast'
 import { StatusBadge } from '../documents/badges'
 import UploadsProvider from '../documents/UploadsProvider'
@@ -38,9 +39,11 @@ function renderPage() {
   return render(
     <QueryClientProvider client={client}>
       <ToastProvider>
-        <UploadsProvider>
-          <DocumentsPage />
-        </UploadsProvider>
+        <AuthContext value={{ user: null } as Auth}>
+          <UploadsProvider>
+            <DocumentsPage />
+          </UploadsProvider>
+        </AuthContext>
       </ToastProvider>
     </QueryClientProvider>,
   )
@@ -174,8 +177,8 @@ describe('access', () => {
       within(await screen.findByRole('row', { name }))
         .getAllByRole('button')
         .map((button) => button.textContent)
-    expect(await buttons(/view\.txt/)).toEqual(['Download'])
-    expect(await buttons(/edit\.txt/)).toEqual(['Download', 'Rename'])
+    expect(await buttons(/view\.txt/)).toEqual(['Download', 'Leave'])
+    expect(await buttons(/edit\.txt/)).toEqual(['Download', 'Rename', 'Leave'])
     expect(screen.getAllByText('owner@example.com')).toHaveLength(2)
     expect(screen.getByText('Can view')).toBeInTheDocument()
     expect(screen.queryByText(/Drop files/)).toBeNull()
@@ -183,7 +186,7 @@ describe('access', () => {
 
   it('gives the owner all actions', async () => {
     renderPage()
-    for (const action of ['Download', 'Rename', 'Delete']) {
+    for (const action of ['Download', 'Share', 'Rename', 'Delete']) {
       expect(
         await screen.findByRole('button', { name: `${action} notes.txt` }),
       ).toBeInTheDocument()

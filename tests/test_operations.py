@@ -314,7 +314,8 @@ def test_other_origin(client):
     ("origin", "method", "code"),
     [
         (ORIGIN, "PATCH", 200),
-        (ORIGIN, "PUT", 400),
+        (ORIGIN, "PUT", 200),
+        (ORIGIN, "TRACE", 400),
         ("https://evil.example.com", "PATCH", 400),
     ],
 )

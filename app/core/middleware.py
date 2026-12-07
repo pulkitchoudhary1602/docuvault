@@ -37,7 +37,7 @@ def add_middleware(app: FastAPI) -> None:
         allow_origins=settings.CORS_ORIGINS,
         # Credentials here means cookies, which we don't use.
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
         expose_headers=[
             "X-Request-ID",
@@ -84,6 +84,9 @@ class RequestMiddleware:
                 headers = MutableHeaders(scope=message)
                 headers["X-Request-ID"] = request_id
                 headers.update(SECURITY_HEADERS)
+                # For all answers, because a link can be enabled and disabled any time.
+                if scope["path"].startswith("/public/"):
+                    headers["Cache-Control"] = "no-store"
             await send(message)
 
         start = time.perf_counter()

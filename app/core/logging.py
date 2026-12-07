@@ -58,6 +58,9 @@ _PATTERNS = [
     (re.compile(r"(\w+://)[^\s/@'\"]+@"), rf"\1{REDACTED}@"),
     (re.compile(r"(\b(?:Bearer|Basic)\s+)[\w.~+/=-]+", re.IGNORECASE), rf"\1{REDACTED}"),
     (re.compile(r"whsec_[\w-]+"), REDACTED),
+    # The tokens of public links. The {token} in the route itself may stay.
+    (re.compile(r"(/public/links/)[^\s/?'\"{]+"), rf"\1{REDACTED}"),
+    (re.compile(r"(?<![\w-])[\w-]{22}\.[\w-]{43}(?![\w-])"), REDACTED),
     # JSON Web Tokens, like our access tokens
     (re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]*"), REDACTED),
     # token=abc

@@ -2,6 +2,8 @@ import { useRef, useState, type ReactNode } from 'react'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { fileTypeName } from '../lib/files'
 import { formatBytes, formatFullDate, formatRelativeTime } from '../lib/format'
+import { useLeaveDocument } from '../sharing/queries'
+import ShareDialog from '../sharing/ShareDialog'
 import { AccessBadge, StatusBadge } from './badges'
 import {
   useDeleteDocument,
@@ -82,11 +84,14 @@ export default function DocumentItem({ document, view, layout }: Props) {
 function useNameAndActions(document: ListedDocument): { name: ReactNode; actions: ReactNode } {
   const [renaming, setRenaming] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [sharing, setSharing] = useState(false)
+  const [confirmingLeave, setConfirmingLeave] = useState(false)
   const renameButton = useRef<HTMLButtonElement>(null)
   const download = useDownloadDocument()
   const rename = useRenameDocument()
   const remove = useDeleteDocument()
-  const { id, filename, access } = document
+  const leave = useLeaveDocument(document)
+  const { id, filename, access, owner_email } = document
 
   function stopRenaming() {
     setRenaming(false)
@@ -107,7 +112,7 @@ function useNameAndActions(document: ListedDocument): { name: ReactNode; actions
   )
 
   const actions = (
-    <div className="flex gap-2">
+    <div className="flex gap-2 max-lg:flex-wrap">
       <button
         type="button"
         className="button-link"
@@ -117,6 +122,16 @@ function useNameAndActions(document: ListedDocument): { name: ReactNode; actions
       >
         Download
       </button>
+      {access === 'owner' && (
+        <button
+          type="button"
+          className="button-link"
+          aria-label={`Share ${filename}`}
+          onClick={() => setSharing(true)}
+        >
+          Share
+        </button>
+      )}
       {access !== 'view' && (
         <button
           ref={renameButton}
@@ -137,6 +152,30 @@ function useNameAndActions(document: ListedDocument): { name: ReactNode; actions
         >
           Delete
         </button>
+      )}
+      {access !== 'owner' && (
+        <button
+          type="button"
+          className="button-link"
+          aria-label={`Leave ${filename}`}
+          onClick={() => setConfirmingLeave(true)}
+        >
+          Leave
+        </button>
+      )}
+      {sharing && <ShareDialog document={document} onClose={() => setSharing(false)} />}
+      {confirmingLeave && (
+        <ConfirmDialog
+          title={`Leave ${filename}?`}
+          message={`You’ll lose access, until ${owner_email ?? 'the owner'} shares it with you again.`}
+          confirmLabel="Leave"
+          pendingLabel="Leaving…"
+          pending={leave.isPending}
+          onConfirm={() =>
+            leave.mutate(undefined, { onSettled: () => setConfirmingLeave(false) })
+          }
+          onCancel={() => setConfirmingLeave(false)}
+        />
       )}
       {confirmingDelete && (
         <ConfirmDialog

@@ -8,12 +8,16 @@ export interface FieldErrors {
 // The server checks more thoroughly. This only catches typing mistakes early.
 const EMAIL = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/
 
+export function validateEmail(email: string, emptyMessage: string): string | undefined {
+  if (!email) return emptyMessage
+  if (!EMAIL.test(email)) return 'Enter a complete email address, like name@example.com.'
+  return undefined
+}
+
 export function validateCredentials(email: string, password: string): FieldErrors {
   const errors: FieldErrors = {}
-  if (!email) errors.email = 'Enter your email address.'
-  else if (!EMAIL.test(email)) {
-    errors.email = 'Enter a complete email address, like name@example.com.'
-  }
+  const emailError = validateEmail(email, 'Enter your email address.')
+  if (emailError) errors.email = emailError
 
   // Counted like the server does. Plain .length would count an emoji as two.
   const length = [...password].length

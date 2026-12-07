@@ -8,6 +8,7 @@ import { ToastProvider } from './components/Toast'
 import DocumentsPage from './pages/DocumentsPage'
 import LoginPage from './pages/LoginPage'
 import NotFoundPage from './pages/NotFoundPage'
+import PublicLinkPage from './pages/PublicLinkPage'
 import RegisterPage from './pages/RegisterPage'
 import SearchPage from './pages/SearchPage'
 
@@ -31,6 +32,8 @@ export default function App() {
               {/* The keys make the form start empty when switching between the pages. */}
               <Route path="/login" element={<LoginPage key="login" />} />
               <Route path="/register" element={<RegisterPage key="register" />} />
+              {/* For everyone, logged in or not */}
+              <Route path="/s/:token" element={<PublicLinkPage />} />
               <Route element={<ProtectedRoute />}>
                 <Route element={<Layout />}>
                   <Route path="/" element={<DocumentsPage />} />

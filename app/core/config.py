@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     SEARCH_RATE_LIMIT: int = Field(default=30, gt=0)
     AUTH_RATE_LIMIT: int = Field(default=10, gt=0)
     WEBHOOK_RATE_LIMIT: int = Field(default=10, gt=0)
+    PUBLIC_LINK_RATE_LIMIT: int = Field(default=60, gt=0)
+    PUBLIC_LINK_FAILURE_LIMIT: int = Field(default=10, gt=0)  # wrong links
 
     WEBHOOK_TIMEOUT_SECONDS: float = Field(default=5, gt=0)
     WEBHOOK_MAX_ATTEMPTS: int = Field(default=6, gt=0, le=20)

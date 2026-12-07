@@ -173,6 +173,64 @@ shared with you.
 exist. A 403 would reveal that it does. Once a document is shared with you, you already know
 it exists, so doing more than you're allowed to gives an honest 403.
 
+## Link sharing
+
+The owner of a document can create a link for it. Anyone who has the link can see the
+document's name, type, size and date, and download it, without an account.
+
+| Action | Request | Who |
+| --- | --- | --- |
+| See the link | `GET /documents/{id}/link` | Owner |
+| Enable it | `PUT /documents/{id}/link` | Owner |
+| Replace it | `POST /documents/{id}/link/regenerate` | Owner |
+| Disable it | `DELETE /documents/{id}/link` | Owner |
+| Details | `GET /public/links/{token}` | Anyone |
+| Download | `GET /public/links/{token}/download` | Anyone |
+
+Others get 403 or 404 on the owner's endpoints, as under [Permissions](#permissions).
+Replacing a link that isn't enabled gives 409.
+
+**The token.**
+
+```
+key   = HMAC-SHA256(SECRET_KEY, "docuvault-link-v1")
+token = link_id + "." + HMAC-SHA256(key, link_id)
+```
+
+`link_id` is 16 random bytes, and the only part in the database. The signature can always be
+computed again from it, so the owner can look up the link at any time.
+
+- Someone who steals the database learns which documents have a link, but can't open any: for
+  the signatures they also need `SECRET_KEY`. With both, they can open all links.
+- `SECRET_KEY` alone isn't enough either, because `link_id` can't be guessed.
+- Changing `SECRET_KEY` breaks all existing links. The owner's page then shows new ones.
+
+**What a link doesn't do.** Its token works on the two public endpoints only. The document
+doesn't show up in anyone's search or "shared with me" list, and can't be changed.
+
+**Turning it off.** After disabling or replacing a link, or deleting the document, the old
+token gives a 404, the same as for a token that never existed. Enabling a link again makes a
+new token.
+
+**Limits.** Each IP address can make 60 requests per minute. After 10 wrong tokens, it gets
+429 for all links until the minute is over, even for the right ones: otherwise it could go on
+guessing. Without Redis, each process counts by itself.
+
+**Logs.** The token is part of the URL, so the access log has the route
+(`/public/links/{token}`) instead, and anything that looks like a token is replaced by
+`[REDACTED]`. Each use is logged with the `document_id` and a `result` (`ok` or `not_found`). A
+reverse proxy has its own logs: configure it not to log these paths. Responses have
+`Cache-Control: no-store` and `Referrer-Policy: no-referrer`, so that the token doesn't end up
+in caches or on other websites.
+
+**Trade-offs.**
+
+- Whoever gets the link can pass it on. There is no password or expiry date, and no way to see
+  who used it.
+- There is one link per document, so you can't turn it off for one person only.
+- A download URL that was already handed out works for up to 5 more minutes.
+- People behind the same IP address share the limits, so one of them can lock out the others.
+
 ## Real-time notifications
 
 Open http://localhost:8001/demo to try it: log in, upload a file, and watch the events.
@@ -359,8 +417,8 @@ If Redis is down when an event happens, its deliveries stay `pending`. A
 
 ## Caching and rate limiting
 
-Both use Redis (database 1). If Redis is down, they are skipped, except that logins and
-registrations are still [limited](#login-limits-without-redis).
+Both use Redis (database 1). If Redis is down, they are skipped, except that logins,
+registrations and public links are still [limited](#login-limits-without-redis).
 
 **Search cache.** Results are kept for a short time under this key:
 
@@ -375,8 +433,8 @@ search then uses a new key, so all the old results are ignored, and they expire 
 
 **Rate limits.** Each request adds one to
 `ratelimit:{name}:{user id or IP}:{start of the time window}`. Over the limit, the response
-is `429 Too Many Requests`. Uploads and searches are counted per user. Logins and
-registrations are counted per IP address, so behind a reverse proxy, configure uvicorn's
+is `429 Too Many Requests`. Uploads and searches are counted per user. Logins,
+registrations and public links are counted per IP address, so behind a reverse proxy, configure uvicorn's
 `--forwarded-allow-ips`, or all users will share one limit.
 
 | Header | Meaning |
@@ -397,6 +455,8 @@ registrations are counted per IP address, so behind a reverse proxy, configure u
 | `SEARCH_RATE_LIMIT` | 30 |
 | `AUTH_RATE_LIMIT` | 10 |
 | `WEBHOOK_RATE_LIMIT` (adding webhooks) | 10 |
+| `PUBLIC_LINK_RATE_LIMIT` | 60 |
+| `PUBLIC_LINK_FAILURE_LIMIT` (wrong links) | 10 |
 
 ## Operations
 
@@ -531,7 +591,7 @@ aren't sent, and new WebSockets are closed with code 1013. Each state change is 
 Without Redis, requests can't be counted, and most endpoints then have no rate limit: a
 working app matters more. But for logins that would be an invitation to guess passwords, so
 logins and registrations are then counted in the process's memory, with the same
-`AUTH_RATE_LIMIT`. With several API processes, each one counts separately, so the real limit
+`AUTH_RATE_LIMIT`. The same goes for public links. With several API processes, each one counts separately, so the real limit
 is that many times higher.
 
 ### Sweepers
