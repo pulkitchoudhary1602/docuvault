@@ -10,3 +10,4 @@ pyjwt
 pwdlib[argon2]
 pydantic[email]
 python-multipart
+boto3

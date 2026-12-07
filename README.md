@@ -10,11 +10,30 @@ Requires Python 3.11+ and Docker Desktop. In PowerShell, from this folder:
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-Copy-Item .env.example .env     # then edit .env and change the password
+Copy-Item .env.example .env     # then edit .env (see below)
 
-docker compose up -d                        # start Postgres on port 5433
+docker compose up -d                        # start Postgres and RustFS
+alembic upgrade head                        # create the database tables
 uvicorn app.main:app --reload --port 8001   # start the API on port 8001
 ```
+
+Set these in `.env` before starting:
+
+| Variable | What it is |
+| --- | --- |
+| `POSTGRES_PASSWORD` | Database password |
+| `SECRET_KEY` | Long random string that signs login tokens |
+| `S3_ACCESS_KEY` | RustFS user name (at least 3 characters) |
+| `S3_SECRET_KEY` | RustFS password (at least 8 characters) |
+
+These have working defaults: `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_REGION`, `MAX_UPLOAD_MB`.
+
+| Service | Address |
+| --- | --- |
+| API | http://localhost:8001 |
+| Postgres | localhost:5433 |
+| RustFS API (file storage) | http://localhost:9010 |
+| RustFS console (web page) | http://localhost:9011/rustfs/console/ |
 
 Check http://localhost:8001/health, or browse the API docs at http://localhost:8001/docs.
 

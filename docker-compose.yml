@@ -17,5 +17,26 @@ services:
       timeout: 5s
       retries: 5
 
+  rustfs:  # S3-compatible file storage
+    image: rustfs/rustfs:latest
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY}
+    ports:
+      - "9010:9000"  # S3 API
+      - "9011:9001"  # web console
+    volumes:
+      # A named volume gets the right owner (the image's non-root user, 10001).
+      - rustfs_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
 volumes:
   postgres_data:
+  rustfs_data:

@@ -22,6 +22,13 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
 
+    S3_ACCESS_KEY: str  # no default, like SECRET_KEY
+    S3_SECRET_KEY: str
+    S3_ENDPOINT_URL: str = "http://localhost:9010"
+    S3_BUCKET: str = "docuvault"
+    S3_REGION: str = "us-east-1"
+    MAX_UPLOAD_MB: int = 20
+
     @property
     def DATABASE_URL(self) -> str:
         # quote() escapes characters like @ or / that would break the URL.
