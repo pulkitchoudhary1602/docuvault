@@ -151,6 +151,73 @@ After that, the best content match comes first, and then the newest document.
 extension `pg_trgm` can, because it indexes every group of three letters. Words of one or two
 letters work too, but the index doesn't help with them.
 
+## OCR
+
+A scanned PDF contains pictures of pages instead of text. DocuVault reads them with
+[Tesseract](https://github.com/tesseract-ocr/tesseract), so that they can be searched too.
+
+### Installing Tesseract
+
+It's a separate program, which the worker starts:
+
+- **Windows:** install it, then set the full path in `.env`:
+  `TESSERACT_CMD=C:\Program Files\Tesseract-OCR\tesseract.exe`
+- **Docker (Debian):** install the package `tesseract-ocr`.
+
+If Tesseract or a language is missing, documents that need OCR fail with "OCR is not available
+on this server". The worker logs the cause once as an error. It doesn't retry, because waiting
+doesn't install a program. Other documents are not affected. Later, a failed document can be
+processed again by queueing `process_document` with its id, or by uploading it again.
+
+### When it runs
+
+Every PDF first goes through the normal extraction. Only pages with fewer than
+`OCR_MIN_PAGE_CHARS` characters are then read with OCR, so a document can have both kinds of
+pages. Pages that are completely blank are skipped. If OCR finds nothing on a page, the page
+keeps the little text it had. If no page has any text, the document fails with "No text found
+in the file".
+
+`document_pages.source` says where the text of a page comes from: `text` or `ocr`. Searching
+works the same for both. In the API, documents have `ocr_used` (at least one page was read with
+OCR) and `ocr_truncated` (more than `OCR_MAX_PAGES` pages needed it, so the last ones were
+skipped). The audit log has the method (`text`, `ocr` or `mixed`) and the number of pages.
+
+### Limits
+
+OCR has its own deadlines, because Celery's time limits don't work on Windows or with
+`--pool=solo`. Each page has a timeout, after which Tesseract is killed. The total time is
+checked before each page. If either is exceeded, the whole document fails, and no pages are
+saved: half a document would look complete in the search.
+
+The [sweeper](#sweepers) queues documents again that have been `processing` for longer than
+`DOCUMENT_STUCK_SECONDS`, counted from when the worker started on them. OCR must be done long
+before that, or two workers would do the same work. So the app refuses to start if
+`OCR_TOTAL_TIMEOUT_SECONDS` is more than half of `DOCUMENT_STUCK_SECONDS`.
+
+Large pages are rendered with fewer DPI, to at most 25 million pixels. A page that contains an
+image of more than 150 million pixels makes the document fail. Otherwise, a small file could use
+up all the memory.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `OCR_ENABLED` | true | If false, scanned pages have no text |
+| `TESSERACT_CMD` | tesseract | The program, with its path if it's not on `PATH` |
+| `OCR_LANGUAGES` | eng | Language packs, like `eng+deu` |
+| `OCR_DPI` | 200 | Resolution of the rendered pages |
+| `OCR_MAX_PAGES` | 30 | Pages per document to read with OCR |
+| `OCR_PAGE_TIMEOUT_SECONDS` | 60 | For one page |
+| `OCR_TOTAL_TIMEOUT_SECONDS` | 240 | For all pages of a document |
+| `OCR_MIN_PAGE_CHARS` | 20 | A page with fewer characters is treated as an image |
+
+### Trade-offs
+
+- **CPU:** a page takes a second or more of full CPU use, and other tasks wait meanwhile. Busy
+  servers need more workers. More DPI is slower.
+- **Accuracy:** OCR makes mistakes, especially with poor scans, handwriting and tables. Words
+  that were misread can't be found.
+- **Languages:** each language needs its pack (Debian: `tesseract-ocr-deu`), and each one
+  in `OCR_LANGUAGES` makes OCR slower.
+
 ## Permissions
 
 A document's owner can share it with other users, with `view` or `edit` permission.
@@ -605,6 +672,7 @@ interrupted anyway goes back to the queue, because tasks are only removed when d
 A task that runs longer than `CELERY_TASK_SOFT_TIME_LIMIT` is stopped: the document is marked
 as failed, or the webhook is retried. If that doesn't help, the process is killed at
 `CELERY_TASK_TIME_LIMIT`. These limits don't work on Windows or with `--pool=solo`.
+Processing a document may take `OCR_TOTAL_TIMEOUT_SECONDS` longer, see [OCR](#ocr).
 
 ### Settings
 

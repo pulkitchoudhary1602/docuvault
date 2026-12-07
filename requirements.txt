@@ -15,5 +15,7 @@ celery
 redis
 pypdf
 python-docx
+pymupdf  # renders PDF pages for OCR
+pytesseract  # also needs the Tesseract program
 fpdf2  # only used to generate test PDFs
 fakeredis  # only used by tests

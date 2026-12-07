@@ -267,7 +267,9 @@ def test_processing(client, document_id, rows):
     [_, row] = rows()
     assert row.action == "document.processed"
     assert row.actor_user_id is row.actor_email is None
-    assert row.details == {"page_count": 1}
+    assert row.details == {
+        "page_count": 1, "method": "text", "ocr_pages": 0, "truncated": False,
+    }
 
 
 def test_processing_fails(client, document_id, rows):

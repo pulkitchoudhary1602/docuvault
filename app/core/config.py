@@ -1,7 +1,7 @@
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from urllib.parse import quote
 
-from pydantic import BeforeValidator, Field
+from pydantic import BeforeValidator, Field, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -63,6 +63,18 @@ class Settings(BaseSettings):
     MAX_EXTRACTED_PAGES: int = Field(default=2000, gt=0)
     TXT_PAGE_CHARS: int = Field(default=3000, gt=0)
 
+    # OCR: reading the text of scanned PDFs, with Tesseract
+    OCR_ENABLED: bool = True
+    TESSERACT_CMD: str = Field(default="tesseract", min_length=1)
+    # The pattern makes sure that Tesseract can't mistake it for an option.
+    OCR_LANGUAGES: str = Field(default="eng", pattern=r"^\w+(\+\w+)*$")
+    OCR_DPI: int = Field(default=200, ge=50, le=600)
+    OCR_MAX_PAGES: int = Field(default=30, gt=0)
+    OCR_PAGE_TIMEOUT_SECONDS: float = Field(default=60, gt=0)
+    OCR_TOTAL_TIMEOUT_SECONDS: int = Field(default=240, gt=0)
+    # A page with fewer characters is treated as an image
+    OCR_MIN_PAGE_CHARS: int = Field(default=20, ge=0)
+
     REDIS_CACHE_URL: str = "redis://localhost:6380/1"  # database 0 is the task queue
     # For connecting and for each answer. Not for the task queue.
     REDIS_SOCKET_TIMEOUT_SECONDS: float = Field(default=0.5, gt=0)
@@ -107,6 +119,13 @@ class Settings(BaseSettings):
     # 0 means forever
     AUDIT_RETENTION_DAYS: int = Field(default=365, ge=0, le=36500)
 
+    @model_validator(mode="after")
+    def check_ocr_timeout(self) -> Self:
+        problem = find_ocr_timeout_problem(self)
+        if problem:
+            raise ValueError(problem)
+        return self
+
     @property
     def DATABASE_URL(self) -> str:
         # quote() escapes characters like @ or / that would break the URL.
@@ -116,6 +135,19 @@ class Settings(BaseSettings):
             f"postgresql+psycopg://{user}:{password}"
             f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
         )
+
+
+def find_ocr_timeout_problem(settings: Settings) -> str | None:
+    """OCR must end long before the sweeper takes its document for stuck.
+
+    The other half of the time is for the download, the normal extraction and saving.
+    """
+    if (
+        settings.OCR_ENABLED
+        and 2 * settings.OCR_TOTAL_TIMEOUT_SECONDS > settings.DOCUMENT_STUCK_SECONDS
+    ):
+        return "OCR_TOTAL_TIMEOUT_SECONDS must be at most half of DOCUMENT_STUCK_SECONDS"
+    return None
 
 
 class InsecureSettingsError(Exception):
@@ -143,6 +175,9 @@ def validate_production_settings(settings: Settings) -> None:
         # startswith: .env.example also has "changeme-storage"
         if getattr(settings, name).lower().startswith("changeme"):
             problems.append(f"{name} must not be the default")
+    ocr_problem = find_ocr_timeout_problem(settings)
+    if ocr_problem:
+        problems.append(ocr_problem)
     if problems:
         raise InsecureSettingsError(
             "Not safe for APP_ENV=production: " + "; ".join(problems)

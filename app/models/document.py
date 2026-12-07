@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Text, func
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Text, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -34,6 +34,9 @@ class Document(Base):
     status: Mapped[str] = mapped_column(Text, default="processing")
     error_message: Mapped[str | None] = mapped_column(Text)
     page_count: Mapped[int | None]
+    ocr_used: Mapped[bool] = mapped_column(default=False, server_default=false())
+    # Some scanned pages were not read, because there were too many
+    ocr_truncated: Mapped[bool] = mapped_column(default=False, server_default=false())
     # How often the sweeper has restarted the processing
     requeue_count: Mapped[int] = mapped_column(default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(

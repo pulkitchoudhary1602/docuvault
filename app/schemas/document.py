@@ -16,6 +16,8 @@ class DocumentRead(BaseModel):
     status: str
     error_message: str | None
     page_count: int | None
+    ocr_used: bool  # the text of at least one page was read from an image
+    ocr_truncated: bool  # there were too many such pages
     created_at: datetime
     updated_at: datetime
     access: Access  # what the current user may do with it
@@ -30,6 +32,8 @@ class DocumentRead(BaseModel):
             status=document.status,
             error_message=document.error_message,
             page_count=document.page_count,
+            ocr_used=document.ocr_used,
+            ocr_truncated=document.ocr_truncated,
             created_at=document.created_at,
             updated_at=document.updated_at,
             access=access,

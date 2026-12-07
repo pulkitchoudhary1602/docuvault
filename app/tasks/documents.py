@@ -1,5 +1,6 @@
 import logging
 import uuid
+from datetime import datetime, timezone
 
 from botocore.exceptions import BotoCoreError, ClientError
 from celery.exceptions import SoftTimeLimitExceeded
@@ -9,13 +10,14 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session
 
 from app.core.audit_actions import Action
+from app.core.config import settings
 from app.core.redis import get_redis
 from app.db.session import SessionLocal
 from app.models import Document, DocumentPage
 from app.services import audit
 from app.services.cache import bump_document_audience
 from app.services.events import emit_to_all
-from app.services.extraction import ExtractionError, extract_pages
+from app.services.extraction import ExtractionError, extract
 from app.services.notifications import DOCUMENT_PROCESSED, get_event_bus
 from app.services.storage import get_storage
 from app.tasks.celery_app import celery_app
@@ -34,9 +36,18 @@ TRANSIENT_ERRORS = (
 )
 
 
+# OCR has its own deadline, so let Celery wait for it.
+OCR_SECONDS = settings.OCR_TOTAL_TIMEOUT_SECONDS if settings.OCR_ENABLED else 0
+
+
 # ignore_result: the outcome is saved on the document, so Redis needn't store it.
 @celery_app.task(
-    bind=True, name="process_document", max_retries=3, ignore_result=True
+    bind=True,
+    name="process_document",
+    max_retries=3,
+    ignore_result=True,
+    soft_time_limit=settings.CELERY_TASK_SOFT_TIME_LIMIT + OCR_SECONDS,
+    time_limit=settings.CELERY_TASK_TIME_LIMIT + OCR_SECONDS,
 )
 def process_document(self, document_id: str) -> None:
     """Extract the document's text and save it as pages."""
@@ -76,13 +87,18 @@ def extract_and_save(document_id: uuid.UUID) -> None:
             logger.info("Document %s: already processed, skipping", document_id)
             return
         key, content_type = document.storage_key, document.content_type
+        # The sweeper measures from here. Otherwise, the time that the document waited in
+        # the queue would count too, and it could be queued again during OCR.
+        document.updated_at = datetime.now(timezone.utc)
+        db.commit()
     # The session is closed here, to not hold a connection during the slow part.
 
     logger.info("Document %s: downloading", document_id)
     data = get_storage().download(key)
 
     logger.info("Document %s: extracting text", document_id)
-    pages = extract_pages(data, content_type)
+    extraction = extract(data, content_type)
+    pages = extraction.pages
 
     logger.info("Document %s: saving %s pages", document_id, len(pages))
     with SessionLocal() as db:
@@ -93,14 +109,28 @@ def extract_and_save(document_id: uuid.UUID) -> None:
             return
         db.execute(delete(DocumentPage).where(DocumentPage.document_id == document_id))
         db.add_all(
-            DocumentPage(document_id=document_id, page_number=number, content=content)
-            for number, content in enumerate(pages, start=1)
-            if content
+            DocumentPage(
+                document_id=document_id,
+                page_number=number,
+                content=page.text,
+                source=page.source,
+            )
+            for number, page in enumerate(pages, start=1)
+            if page.text
         )
         document.page_count = len(pages)
+        document.ocr_used = extraction.ocr_pages > 0
+        document.ocr_truncated = extraction.ocr_truncated
         document.status = "ready"
         document.error_message = None
-        commit_final_status(db, document)  # everything above is one transaction
+        details = {
+            "page_count": len(pages),
+            "method": extraction.method,
+            "ocr_pages": extraction.ocr_pages,
+            "truncated": extraction.ocr_truncated,
+        }
+        # Everything above is one transaction.
+        commit_final_status(db, document, Action.DOCUMENT_PROCESSED, details)
     logger.info("Document %s: ready", document_id)
 
 
@@ -112,10 +142,12 @@ def mark_failed(document_id: str, message: str) -> None:
             return
         document.status = "failed"
         document.error_message = message
-        commit_final_status(db, document)
+        commit_final_status(db, document, Action.DOCUMENT_FAILED, {"reason": message})
 
 
-def commit_final_status(db: Session, document: Document) -> None:
+def commit_final_status(
+    db: Session, document: Document, action: Action, details: audit.Details
+) -> None:
     """Commit, then invalidate cached searches and notify everyone who has access."""
     data = {
         "document_id": str(document.id),
@@ -125,19 +157,6 @@ def commit_final_status(db: Session, document: Document) -> None:
         "error_message": document.error_message,
     }
     with bump_document_audience(db, get_redis(), document) as audience:
-        if document.status == "ready":
-            audit.record(
-                db,
-                Action.DOCUMENT_PROCESSED,
-                document,
-                details={"page_count": document.page_count},
-            )
-        else:
-            audit.record(
-                db,
-                Action.DOCUMENT_FAILED,
-                document,
-                details={"reason": document.error_message},
-            )
+        audit.record(db, action, document, details=details)
         db.commit()
     emit_to_all(db, get_event_bus(), audience, DOCUMENT_PROCESSED, data)

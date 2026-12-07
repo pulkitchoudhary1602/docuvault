@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ForeignKey, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -20,6 +20,7 @@ class DocumentPage(Base):
         UniqueConstraint(
             "document_id", "page_number", name="uq_document_pages_document_id_page_number"
         ),
+        CheckConstraint("source IN ('text', 'ocr')", name="ck_document_pages_source"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -28,5 +29,7 @@ class DocumentPage(Base):
     )
     page_number: Mapped[int]  # starts at 1
     content: Mapped[str] = mapped_column(Text)
+    # How the text was obtained: "text" was in the file, "ocr" was read from an image
+    source: Mapped[str] = mapped_column(Text, default="text", server_default="text")
 
     document: Mapped[Document] = relationship(back_populates="pages")

@@ -2,8 +2,10 @@
 
 import codecs
 from collections.abc import Iterator
+from dataclasses import dataclass
 from io import BytesIO
 from itertools import islice
+from typing import Literal
 
 from celery.exceptions import SoftTimeLimitExceeded
 from docx import Document as open_docx
@@ -11,6 +13,7 @@ from docx.table import Table
 from pypdf import PdfReader
 
 from app.core.config import settings
+from app.services import ocr
 
 PDF = "application/pdf"
 TXT = "text/plain"
@@ -21,23 +24,71 @@ class ExtractionError(Exception):
     """The file can't be read. Permanent, so retrying won't help."""
 
 
-def extract_pages(data: bytes, content_type: str) -> list[str]:
-    """Return one string per page, so page number N is at index N - 1.
+@dataclass
+class Page:
+    text: str
+    source: Literal["text", "ocr"] = "text"
 
-    PDF pages without text are kept as "" so that the numbering stays correct.
-    """
+
+@dataclass
+class Extraction:
+    # Page number N is at index N - 1. PDF pages without text are kept as "" so that the
+    # numbering stays correct.
+    pages: list[Page]
+    ocr_truncated: bool = False  # some pages needed OCR, but there were too many
+
+    @property
+    def ocr_pages(self) -> int:
+        return sum(page.source == "ocr" for page in self.pages)
+
+    @property
+    def method(self) -> Literal["text", "ocr", "mixed"]:
+        sources = {page.source for page in self.pages if page.text}
+        return "mixed" if len(sources) > 1 else sources.pop()
+
+
+def extract(data: bytes, content_type: str) -> Extraction:
+    """Extract the text. Scanned pages of PDFs are read with OCR, if it's enabled."""
     if content_type == PDF:
-        pages = extract_pdf(data)
+        texts = extract_pdf(data)
     elif content_type == TXT:
-        pages = split_text(clean_text(decode_text(data)))
+        texts = split_text(clean_text(decode_text(data)))
     elif content_type == DOCX:
-        pages = split_text(clean_text(extract_docx(data)))
+        texts = split_text(clean_text(extract_docx(data)))
     else:
         raise ExtractionError("Unsupported file type")
 
-    if not any(pages):
+    extraction = Extraction([Page(text) for text in texts])
+    if content_type == PDF and settings.OCR_ENABLED:
+        add_ocr(extraction, data)
+    if not any(page.text for page in extraction.pages):
         raise ExtractionError("No text found in the file")
-    return pages
+    return extraction
+
+
+def extract_pages(data: bytes, content_type: str) -> list[str]:
+    """Return only the text of each page."""
+    return [page.text for page in extract(data, content_type).pages]
+
+
+def add_ocr(extraction: Extraction, data: bytes) -> None:
+    """Use OCR for the pages that have almost no text."""
+    numbers = [
+        number
+        for number, page in enumerate(extraction.pages, start=1)
+        if len(page.text) < settings.OCR_MIN_PAGE_CHARS
+    ]
+    if not numbers:
+        return
+    extraction.ocr_truncated = len(numbers) > settings.OCR_MAX_PAGES
+    try:
+        texts = ocr.read_pages(data, numbers[: settings.OCR_MAX_PAGES])
+    except ocr.OcrError as exc:
+        raise ExtractionError(str(exc)) from exc
+    for number, text in texts.items():
+        text = clean_text(text).strip()
+        if text:  # otherwise keep the little text that the page has
+            extraction.pages[number - 1] = Page(text, "ocr")
 
 
 def clean_text(text: str) -> str:
