@@ -403,8 +403,9 @@ def get_readiness(client):
     assert "secret-host" not in response.text
     body = response.json()
     assert set(body) == {"status", "checks"}
-    for check in body["checks"].values():
-        assert set(check) == {"status", "latency_ms"}
+    for name, check in body["checks"].items():
+        extra = {"circuit"} if name == "redis" else set()
+        assert set(check) == {"status", "latency_ms"} | extra
         assert check["latency_ms"] >= 0
     statuses = {name: check["status"] for name, check in body["checks"].items()}
     return response.status_code, body["status"], statuses

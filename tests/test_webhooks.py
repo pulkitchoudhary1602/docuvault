@@ -540,7 +540,7 @@ def test_time_limit_is_retried(deliver, receiver, load, delivery_id):
 def test_time_limit_outside_the_request_is_retried(
     deliver, receiver, delivery_id, monkeypatch
 ):
-    def slow_claim(delivery_id):
+    def slow_claim(delivery_id, lease):
         raise SoftTimeLimitExceeded
 
     monkeypatch.setattr(tasks, "claim_delivery", slow_claim)

@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 from collections.abc import Callable
 from typing import Annotated
@@ -10,7 +11,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.deps import get_current_user
 from app.core.config import settings
-from app.core.redis import REDIS_ERRORS, get_redis
+from app.core.redis import REDIS_ERRORS, get_redis, log_redis_error
 from app.models import User
 
 logger = logging.getLogger(__name__)
@@ -23,11 +24,39 @@ def current_time() -> float:
     return time.time()
 
 
-def rate_limit(name: str, limit_setting: str, *, per_user: bool) -> Callable:
+class LocalCounter:
+    """Counts requests in this process's memory, for when Redis is down."""
+
+    MAX_KEYS = 10_000
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.window_start = 0
+        self.counts: dict[str, int] = {}
+
+    def count_request(self, key: str, window_start: int) -> int:
+        with self._lock:
+            # All windows start and end together, so all the old counts expire at once.
+            if window_start != self.window_start:
+                self.window_start = window_start
+                self.counts.clear()
+            if key not in self.counts and len(self.counts) >= self.MAX_KEYS:
+                del self.counts[next(iter(self.counts))]  # the oldest
+            self.counts[key] = self.counts.get(key, 0) + 1
+            return self.counts[key]
+
+
+local_counter = LocalCounter()
+
+
+def rate_limit(
+    name: str, limit_setting: str, *, per_user: bool, local_fallback: bool = False
+) -> Callable:
     """Make a dependency that allows a number of requests per time window.
 
     limit_setting is the name of the setting that holds the number. Requests are
     counted per logged-in user if per_user, otherwise per IP address.
+    If Redis is down, there is no limit, or with local_fallback, one for each process.
     """
 
     def limit_by_user(
@@ -35,17 +64,26 @@ def rate_limit(name: str, limit_setting: str, *, per_user: bool) -> Callable:
         redis: RedisClient,
         user: Annotated[User, Depends(get_current_user)],
     ) -> None:
-        check_rate_limit(request, redis, name, limit_setting, str(user.id))
+        check_rate_limit(
+            request, redis, name, limit_setting, str(user.id), local_fallback
+        )
 
     def limit_by_ip(request: Request, redis: RedisClient) -> None:
         ip = request.client.host if request.client else "unknown"
-        check_rate_limit(request, redis, name, limit_setting, ip)
+        check_rate_limit(
+            request, redis, name, limit_setting, ip, local_fallback
+        )
 
     return limit_by_user if per_user else limit_by_ip
 
 
 def check_rate_limit(
-    request: Request, redis: Redis, name: str, limit_setting: str, identifier: str
+    request: Request,
+    redis: Redis,
+    name: str,
+    limit_setting: str,
+    identifier: str,
+    local_fallback: bool,
 ) -> None:
     """Count this request, and raise 429 if there have been too many."""
     if not settings.RATE_LIMIT_ENABLED:
@@ -62,8 +100,10 @@ def check_rate_limit(
             redis, f"ratelimit:{name}:{identifier}:{window_start}", window
         )
     except REDIS_ERRORS as exc:
-        logger.warning("Rate limiting skipped, Redis error: %s", exc)
-        return
+        log_redis_error(logger, "Rate limiting without Redis", exc)
+        if not local_fallback:
+            return
+        count = local_counter.count_request(f"{name}:{identifier}", window_start)
 
     # RateLimitHeadersMiddleware adds these to the response.
     request.state.rate_limit_headers = {

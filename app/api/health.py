@@ -10,7 +10,8 @@ from pydantic import BaseModel
 from redis import Redis
 from sqlalchemy import text
 
-from app.core.redis import get_redis
+from app.core.circuit_breaker import CircuitOpenError, State
+from app.core.redis import get_redis, get_redis_breaker
 from app.db.session import engine
 from app.services.storage import StorageService, get_storage
 
@@ -27,6 +28,7 @@ executor = ThreadPoolExecutor(max_workers=6, thread_name_prefix="health")
 class CheckResult(BaseModel):
     status: Literal["up", "down"]
     latency_ms: float
+    circuit: State | None = None  # only for Redis
 
 
 class Readiness(BaseModel):
@@ -41,7 +43,10 @@ async def health():
 
 
 @router.get(
-    "/health/ready", response_model=Readiness, responses={503: {"model": Readiness}}
+    "/health/ready",
+    response_model=Readiness,
+    response_model_exclude_none=True,
+    responses={503: {"model": Readiness}},
 )
 async def ready(
     request: Request,
@@ -56,9 +61,11 @@ async def ready(
 
     postgres_result, redis_result, storage_result = await asyncio.gather(
         run_check("postgres", ping_postgres),
+        # If the circuit is open, this fails without calling Redis.
         run_check("redis", redis.ping),
         run_check("storage", storage.ping),
     )
+    redis_result.circuit = get_redis_breaker().state
     if "down" in (postgres_result.status, storage_result.status):
         overall = "unavailable"
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -89,7 +96,10 @@ async def run_check(name: str, check: Callable[[], object]) -> CheckResult:
             await loop.run_in_executor(executor, check)
         result = "up"
     except Exception as exc:
-        logger.warning("Readiness check: %s is down (%s)", name, type(exc).__name__)
+        if not isinstance(exc, CircuitOpenError):  # the breaker has logged that already
+            logger.warning(
+                "Readiness check: %s is down (%s)", name, type(exc).__name__
+            )
         result = "down"
     latency_ms = round((time.perf_counter() - start) * 1000, 1)
     return CheckResult(status=result, latency_ms=latency_ms)

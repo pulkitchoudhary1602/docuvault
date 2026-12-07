@@ -2,75 +2,19 @@
 
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
 from alembic import command
-from alembic.config import Config
-from sqlalchemy import create_engine, inspect, make_url, select, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import sessionmaker
 
-from app.core.config import settings
 from app.models import Document, DocumentPage, User
 from app.services.search import search_documents
 
 pytestmark = pytest.mark.postgres
 
-TEST_DATABASE = "docuvault_test"
 BEFORE_SEARCH = "e88a9d40661a"  # the migration before the search one
 PASSWORD = "correct-password"
-
-
-@pytest.fixture(scope="session")
-def test_database_url():
-    """Create the test database if it's missing, and return its URL."""
-    # The tests erase this database, so make sure it isn't the real one.
-    assert settings.POSTGRES_DB != TEST_DATABASE
-
-    admin_engine = create_engine(
-        settings.DATABASE_URL,
-        isolation_level="AUTOCOMMIT",  # CREATE DATABASE can't run in a transaction
-        connect_args={"connect_timeout": 3},
-    )
-    try:
-        with admin_engine.connect() as connection:
-            exists = connection.scalar(
-                text("SELECT 1 FROM pg_database WHERE datname = :name"),
-                {"name": TEST_DATABASE},
-            )
-            if not exists:
-                connection.execute(text(f"CREATE DATABASE {TEST_DATABASE}"))
-    except OperationalError:
-        pytest.skip(
-            f"Postgres is not reachable at "
-            f"{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}"
-        )
-    finally:
-        admin_engine.dispose()
-    return make_url(settings.DATABASE_URL).set(database=TEST_DATABASE)
-
-
-@pytest.fixture(scope="session")
-def alembic_config(test_database_url):
-    config = Config()
-    config.set_main_option(
-        "script_location", str(Path(__file__).parent.parent / "alembic")
-    )
-    config.attributes["database_url"] = test_database_url  # read by alembic/env.py
-    return config
-
-
-@pytest.fixture(scope="session")
-def postgres_engine(test_database_url, alembic_config):
-    """Rebuild the test database from scratch with the migrations."""
-    engine = create_engine(test_database_url)
-    with engine.begin() as connection:
-        connection.execute(text("DROP SCHEMA public CASCADE"))
-        connection.execute(text("CREATE SCHEMA public"))
-    command.upgrade(alembic_config, "head")
-    yield engine
-    engine.dispose()
 
 
 # Replaces the SQLite fixture in conftest.py, so `client` uses Postgres in this file.

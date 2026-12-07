@@ -105,7 +105,8 @@ def extract_and_save(document_id: uuid.UUID) -> None:
 def mark_failed(document_id: str, message: str) -> None:
     with SessionLocal() as db:
         document = db.get(Document, uuid.UUID(document_id), with_for_update=True)
-        if document is None or document.status == "ready":
+        # If it has failed already, its owner has been notified already.
+        if document is None or document.status != "processing":
             return
         document.status = "failed"
         document.error_message = message

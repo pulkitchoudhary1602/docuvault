@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.redis import REDIS_ERRORS
+from app.core.redis import REDIS_ERRORS, log_redis_error
 from app.models import Document, DocumentShare
 from app.schemas.search import SearchResponse
 
@@ -51,7 +51,7 @@ def get_cached_search(
         key = search_key(user_id, version, q, limit, offset)
         value = redis.get(key)
     except REDIS_ERRORS as exc:
-        logger.warning("Search cache read failed: %s", exc)
+        log_redis_error(logger, "Search cache read failed", exc)
         return CacheLookup("BYPASS")
 
     if value is None:
@@ -79,7 +79,7 @@ def set_cached_search(redis: Redis, lookup: CacheLookup, response: SearchRespons
             ex=settings.SEARCH_CACHE_TTL_SECONDS,
         )
     except REDIS_ERRORS as exc:
-        logger.warning("Search cache write failed: %s", exc)
+        log_redis_error(logger, "Search cache write failed", exc)
 
 
 def bump_search_version(redis: Redis, *user_ids: uuid.UUID) -> None:
@@ -91,7 +91,7 @@ def bump_search_version(redis: Redis, *user_ids: uuid.UUID) -> None:
                 pipeline.incr(version_key(user_id))
             pipeline.execute()
     except REDIS_ERRORS as exc:
-        logger.warning("Search cache invalidation failed: %s", exc)
+        log_redis_error(logger, "Search cache invalidation failed", exc)
 
 
 @contextmanager

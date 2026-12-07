@@ -19,7 +19,11 @@ router = APIRouter(prefix="/auth", tags=["auth"])
     "/register",
     response_model=UserRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(rate_limit("register", "AUTH_RATE_LIMIT", per_user=False))],
+    dependencies=[
+        Depends(
+            rate_limit("register", "AUTH_RATE_LIMIT", per_user=False, local_fallback=True)
+        )
+    ],
 )
 def register(data: UserCreate, db: Annotated[Session, Depends(get_db)]):
     try:
@@ -33,7 +37,11 @@ def register(data: UserCreate, db: Annotated[Session, Depends(get_db)]):
 @router.post(
     "/login",
     response_model=Token,
-    dependencies=[Depends(rate_limit("login", "AUTH_RATE_LIMIT", per_user=False))],
+    dependencies=[
+        Depends(
+            rate_limit("login", "AUTH_RATE_LIMIT", per_user=False, local_fallback=True)
+        )
+    ],
 )
 def login(
     form: Annotated[OAuth2PasswordRequestForm, Depends()],

@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     TXT_PAGE_CHARS: int = Field(default=3000, gt=0)
 
     REDIS_CACHE_URL: str = "redis://localhost:6380/1"  # database 0 is the task queue
+    # For connecting and for each answer. Not for the task queue.
+    REDIS_SOCKET_TIMEOUT_SECONDS: float = Field(default=0.5, gt=0)
+    # After this many failures in a row, don't try Redis for a while
+    REDIS_BREAKER_FAILURE_THRESHOLD: int = Field(default=5, gt=0)
+    REDIS_BREAKER_OPEN_SECONDS: float = Field(default=30, gt=0)
     SEARCH_CACHE_TTL_SECONDS: int = Field(default=60, gt=0)
 
     RATE_LIMIT_ENABLED: bool = True
@@ -85,6 +90,17 @@ class Settings(BaseSettings):
     # Only for development: lets webhooks reach localhost, also without https
     WEBHOOK_ALLOW_PRIVATE_NETWORKS: bool = False
     WEBHOOK_SIGNATURE_TOLERANCE_SECONDS: int = Field(default=300, gt=0)
+
+    # Sweepers: periodic jobs that pick up lost work
+    SWEEPER_INTERVAL_SECONDS: int = Field(default=60, gt=0)
+    SWEEPER_BATCH_SIZE: int = Field(default=100, gt=0)
+    # A new delivery counts as lost after this time
+    WEBHOOK_PENDING_GRACE_SECONDS: int = Field(default=120, gt=0)
+    # How long a claimed delivery is reserved, and how late a retry counts as lost
+    WEBHOOK_LEASE_SECONDS: int = Field(default=300, gt=0)
+    DOCUMENT_STUCK_SECONDS: int = Field(default=900, gt=0)
+    DOCUMENT_MAX_REQUEUES: int = Field(default=3, ge=0)
+    DOCUMENT_FAIL_AFTER_SECONDS: int = Field(default=3600, gt=0)
 
     @property
     def DATABASE_URL(self) -> str:

@@ -58,10 +58,15 @@ class Outcome:
 @celery_app.task(
     bind=True, name="deliver_webhook", max_retries=30, ignore_result=True
 )
-def deliver_webhook(self, delivery_id: str) -> None:
-    """Try to send a delivery. If it fails, schedule the next attempt."""
+def deliver_webhook(self, delivery_id: str, lease: str | None = None) -> None:
+    """Try to send a delivery. If it fails, schedule the next attempt.
+
+    lease is for the sweeper: the next_attempt_at with which it claimed the delivery.
+    """
     try:
-        delay = attempt_delivery(uuid.UUID(delivery_id))
+        delay = attempt_delivery(
+            uuid.UUID(delivery_id), lease and datetime.fromisoformat(lease)
+        )
     except (*DATABASE_ERRORS, SoftTimeLimitExceeded) as exc:
         logger.warning("Delivery %s: %s, will retry", delivery_id, type(exc).__name__)
         raise self.retry(exc=exc, countdown=DATABASE_RETRY_SECONDS)
@@ -70,9 +75,11 @@ def deliver_webhook(self, delivery_id: str) -> None:
         raise self.retry(countdown=delay)
 
 
-def attempt_delivery(delivery_id: uuid.UUID) -> float | None:
+def attempt_delivery(
+    delivery_id: uuid.UUID, lease: datetime | None = None
+) -> float | None:
     """Returns the number of seconds until the next attempt, or None if it's done."""
-    attempt = claim_delivery(delivery_id)
+    attempt = claim_delivery(delivery_id, lease)
     if attempt is None:
         logger.info("Delivery %s: nothing to do, skipping", delivery_id)
         return None
@@ -84,11 +91,14 @@ def attempt_delivery(delivery_id: uuid.UUID) -> float | None:
     return save_outcome(delivery_id, attempt, outcome)
 
 
-def claim_delivery(delivery_id: uuid.UUID) -> Attempt | None:
+def claim_delivery(
+    delivery_id: uuid.UUID, lease: datetime | None = None
+) -> Attempt | None:
     """Start an attempt. Returns None if the delivery shouldn't be sent (now).
 
     The check of next_attempt_at matters because Redis may hand out a task twice,
     especially one with a long delay. The second one finds that it's not its turn.
+    A task from the sweeper may start before next_attempt_at, if it's still the lease.
     """
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
@@ -101,6 +111,7 @@ def claim_delivery(delivery_id: uuid.UUID) -> Attempt | None:
                 or_(
                     WebhookDelivery.next_attempt_at.is_(None),
                     WebhookDelivery.next_attempt_at <= now,
+                    WebhookDelivery.next_attempt_at == lease,
                 ),
                 WebhookEndpoint.is_active,
             )

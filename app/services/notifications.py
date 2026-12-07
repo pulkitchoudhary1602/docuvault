@@ -17,13 +17,15 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any
 
-from redis.asyncio import Redis as AsyncRedis
 from redis.asyncio.client import PubSub
-from redis.asyncio.retry import Retry
-from redis.backoff import NoBackoff
 
-from app.core.config import settings
-from app.core.redis import REDIS_ERRORS, get_redis
+from app.core.redis import (
+    REDIS_ERRORS,
+    create_subscriber,
+    get_redis,
+    get_redis_breaker,
+    log_redis_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,20 +54,13 @@ class RedisEventBus(EventBus):
 
     @asynccontextmanager
     async def subscribe(self, user_id: uuid.UUID) -> AsyncIterator[AsyncIterator[str]]:
-        client = AsyncRedis.from_url(
-            settings.REDIS_CACHE_URL,
-            decode_responses=True,
-            socket_connect_timeout=1,
-            socket_timeout=None,  # events can be hours apart
-            health_check_interval=30,
-            # Don't reconnect silently: events in between would be lost.
-            retry=Retry(NoBackoff(), 0),
-        )
+        client = create_subscriber()
         async with client, client.pubsub() as pubsub:
-            await pubsub.subscribe(self._channel(user_id))
-            # Redis confirms with a message. Events after that are never missed.
-            if await pubsub.get_message(timeout=2) is None:
-                raise ConnectionError("Redis did not confirm the subscription")
+            with get_redis_breaker().attempt():
+                await pubsub.subscribe(self._channel(user_id))
+                # Redis confirms with a message. Events after that are never missed.
+                if await pubsub.get_message(timeout=2) is None:
+                    raise ConnectionError("Redis did not confirm the subscription")
             try:
                 yield self._messages(pubsub)
             finally:
@@ -148,5 +143,5 @@ def publish_event(
     try:
         bus.publish(user_id, json.dumps(event))
     except Exception as exc:
-        logger.warning("Could not publish %s event: %s", type, exc)
+        log_redis_error(logger, f"Could not publish {type} event", exc)
     return event

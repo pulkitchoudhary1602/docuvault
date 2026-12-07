@@ -25,6 +25,14 @@ In a second terminal, start the background worker that extracts text from upload
 celery -A app.tasks.celery_app worker --loglevel=info --pool=solo
 ```
 
+In a third terminal, start beat. It makes the worker look for lost work every minute (see
+[Reliability](#reliability)). Run only one:
+
+```powershell
+.\venv\Scripts\Activate.ps1
+celery -A app.tasks.celery_app beat --loglevel=info
+```
+
 Set these in `.env` before starting:
 
 | Variable | What it is |
@@ -145,7 +153,8 @@ After that, the client can send `{"type": "ping"}` to get `{"type": "pong"}`.
 | 4400 | The client sent something that isn't a JSON object |
 | 4401 | Login failed |
 | 4429 | Too many connections (5 per user) |
-| 1011 | Server error, for example Redis is down |
+| 1011 | Server error, for example Redis just went down |
+| 1013 | Redis has been down for a while, try again later |
 
 **Trade-off.** Pub/sub is fire-and-forget: Redis doesn't keep events, so a user who is offline
 misses them. After reconnecting, get the current state with `GET /documents` and
@@ -267,15 +276,15 @@ python scripts/webhook_receiver.py --secret whsec_...
 `--port` changes the port, and `--fail-rate 0.5` makes half of the answers errors, to see
 retries.
 
-### Known gaps
+### Lost deliveries
 
-- If Redis is down when an event happens, its deliveries stay `pending`. The same goes for
-  deliveries that were waiting when their webhook was disabled. A periodic job that picks
-  these up is planned; until then, use `redeliver`.
+If Redis is down when an event happens, its deliveries stay `pending`. A
+[sweeper](#sweepers) sends them later, or marks them as failed if the webhook is disabled.
 
 ## Caching and rate limiting
 
-Both use Redis (database 1). If Redis is down, they are skipped with a warning in the log.
+Both use Redis (database 1). If Redis is down, they are skipped, except that logins and
+registrations are still [limited](#login-limits-without-redis).
 
 **Search cache.** Results are kept for a short time under this key:
 
@@ -320,9 +329,10 @@ registrations are counted per IP address, so behind a reverse proxy, configure u
 ```
 uvicorn app.main:app --host 0.0.0.0 --port 8001 --timeout-graceful-shutdown 10
 celery -A app.tasks.celery_app worker
+celery -A app.tasks.celery_app beat
 ```
 
-With `APP_ENV=production`, the API and the worker refuse to start if:
+With `APP_ENV=production`, the API, the worker and beat refuse to start if:
 
 - `SECRET_KEY` has fewer than 32 characters or looks like a placeholder
 - `DEBUG` is true
@@ -370,6 +380,8 @@ database.
 | `unavailable` | 503 | Postgres or storage is down |
 | `shutting_down` | 503 | The API is stopping |
 
+The Redis check also has `circuit`, the state of the [circuit breaker](#circuit-breaker).
+
 Redis only makes it `degraded`, because most things work without it, although new uploads
 aren't processed. With a 503, a Redis failure would take the whole API offline.
 
@@ -404,7 +416,88 @@ as failed, or the webhook is retried. If that doesn't help, the process is kille
 | `CELERY_TASK_SOFT_TIME_LIMIT` | 120 | Seconds until a task is stopped |
 | `CELERY_TASK_TIME_LIMIT` | 150 | Seconds until it's killed |
 
+## Reliability
+
+### Circuit breaker
+
+When Redis hangs, every request would wait for a timeout. The circuit breaker notices that
+Redis keeps failing, and then skips it for a while.
+
+```
+               5 failures in a row
+     +--------+ -----------------> +------+
+     | closed |                    | open | <--------+
+     +--------+                    +------+          |
+         ^                             |             |
+         |                             | 30 seconds  | the trial
+         |                             v             | fails
+         |    the trial works    +-----------+       |
+         +---------------------- | half_open | ------+
+                                 +-----------+
+```
+
+| State | Calls to Redis |
+| --- | --- |
+| `closed` | Go through |
+| `open` | Are rejected at once |
+| `half_open` | One goes through as a trial, the others are rejected |
+
+While calls are rejected, searches run without the cache (`X-Cache: BYPASS`), notifications
+aren't sent, and new WebSockets are closed with code 1013. Each state change is logged once.
+
+- Every process has its own breaker, because they couldn't share one without Redis.
+- The breaker doesn't cover the task queue, which Celery connects to by itself.
+- Cached searches can't be invalidated while calls are rejected. So after Redis comes back, a
+  search may show old results until they expire (`SEARCH_CACHE_TTL_SECONDS`).
+
+### Login limits without Redis
+
+Without Redis, requests can't be counted, and most endpoints then have no rate limit: a
+working app matters more. But for logins that would be an invitation to guess passwords, so
+logins and registrations are then counted in the process's memory, with the same
+`AUTH_RATE_LIMIT`. With several API processes, each one counts separately, so the real limit
+is that many times higher.
+
+### Sweepers
+
+Redis can lose a task, or be down when one should be queued. The database still knows what
+should have happened, so two jobs look for lost work there:
+
+| Job | Finds | Does |
+| --- | --- | --- |
+| `sweep_webhook_deliveries` | Deliveries `pending` for too long, or too late for their retry | Queues them. Marks them as failed if the webhook is inactive or there were too many attempts |
+| `sweep_stuck_documents` | Documents `processing` for too long | Queues them, up to `DOCUMENT_MAX_REQUEUES` times. After that, or if they're too old, marks them as failed |
+
+**Claiming.** Two sweepers may run at the same time, but mustn't both queue the same row:
+
+1. `SELECT ... FOR UPDATE SKIP LOCKED` locks the rows. Another sweeper skips locked rows
+   instead of waiting for them.
+2. In the same transaction, the rows are changed so that they don't look lost anymore. For a
+   delivery, `next_attempt_at` is set to a time in the future (the "lease"); for a document,
+   `updated_at` is set to now.
+3. Only after the commit are the tasks queued. If the sweeper crashes before that, the rows
+   look lost again after some time, and the next sweep finds them.
+
+Normally the worker doesn't send a delivery before its `next_attempt_at`. So the sweeper gives
+the lease to the task, and the worker makes an exception if it matches. A lost task that turns
+up after all doesn't have the lease, so the delivery isn't sent twice.
+
+### Settings for reliability
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `REDIS_SOCKET_TIMEOUT_SECONDS` | 0.5 | How long to wait for Redis |
+| `REDIS_BREAKER_FAILURE_THRESHOLD` | 5 | Failures in a row that open the circuit |
+| `REDIS_BREAKER_OPEN_SECONDS` | 30 | Time until a trial |
+| `SWEEPER_INTERVAL_SECONDS` | 60 | How often the sweepers run |
+| `SWEEPER_BATCH_SIZE` | 100 | Rows per sweep |
+| `WEBHOOK_PENDING_GRACE_SECONDS` | 120 | Age at which an unsent delivery is lost |
+| `WEBHOOK_LEASE_SECONDS` | 300 | How late a retry must be to be lost, and how long a claim lasts |
+| `DOCUMENT_STUCK_SECONDS` | 900 | Time without change after which a document is stuck |
+| `DOCUMENT_MAX_REQUEUES` | 3 | How often to try a stuck document again |
+| `DOCUMENT_FAIL_AFTER_SECONDS` | 3600 | Age from which a stuck document isn't tried again |
+
 ## Tests
 
-Run the tests with `pytest`. The search tests use a separate `docuvault_test` database, and
+Run the tests with `pytest`. The search and sweeper tests use a separate `docuvault_test` database, and
 are skipped if Postgres isn't running (`pytest -m "not postgres"` leaves them out).

@@ -1,5 +1,6 @@
 from celery import Celery
 from celery.signals import (
+    beat_init,
     before_task_publish,
     setup_logging,
     task_postrun,
@@ -18,7 +19,7 @@ celery_app = Celery(
     "docuvault",
     broker=settings.REDIS_URL,
     backend=settings.REDIS_URL,
-    include=["app.tasks.documents", "app.tasks.webhooks"],
+    include=["app.tasks.documents", "app.tasks.webhooks", "app.tasks.sweepers"],
 )
 
 celery_app.conf.update(
@@ -36,10 +37,20 @@ celery_app.conf.update(
     # If Redis is down, fail quickly instead of keeping the upload request waiting.
     broker_transport_options={"socket_connect_timeout": 2},
     task_publish_retry_policy={"max_retries": 1, "interval_start": 0.2},
+    beat_schedule={
+        name: {
+            "task": name,
+            "schedule": settings.SWEEPER_INTERVAL_SECONDS,
+            # If no worker is running, don't let these pile up in the queue.
+            "options": {"expires": settings.SWEEPER_INTERVAL_SECONDS},
+        }
+        for name in ("sweep_webhook_deliveries", "sweep_stuck_documents")
+    },
 )
 
 
 @worker_init.connect
+@beat_init.connect
 def check_settings(**kwargs) -> None:
     try:
         validate_production_settings(settings)

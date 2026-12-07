@@ -10,6 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 from starlette.websockets import WebSocketState
 
+from app.core.circuit_breaker import CircuitOpenError
 from app.core.logging import set_user_id
 from app.core.security import InvalidAccessTokenError, decode_access_token
 from app.db.session import get_db
@@ -67,6 +68,8 @@ async def notifications(
         pass
     except InvalidMessageError:
         await close(websocket, INVALID_MESSAGE, "Invalid message")
+    except CircuitOpenError:  # from subscribe(): Redis is down
+        await close(websocket, status.WS_1013_TRY_AGAIN_LATER, "Try again later")
     except Exception:
         # If we closed the connection ourselves (close_all), errors are expected.
         if websocket.application_state != WebSocketState.DISCONNECTED:
