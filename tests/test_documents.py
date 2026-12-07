@@ -41,7 +41,7 @@ def test_upload_success(client, alice, storage, queued):
     body = response.json()
     assert set(body) == {
         "id", "filename", "content_type", "size_bytes",
-        "status", "error_message", "page_count", "created_at", "updated_at",
+        "status", "error_message", "page_count", "created_at", "updated_at", "access",
     }
     assert body["filename"] == "notes.txt"
     assert body["size_bytes"] == 5

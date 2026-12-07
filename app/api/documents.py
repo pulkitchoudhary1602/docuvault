@@ -1,7 +1,16 @@
 import uuid
+from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from redis import Redis
 from sqlalchemy.orm import Session
 
@@ -11,8 +20,23 @@ from app.core.rate_limit import rate_limit
 from app.core.redis import get_redis
 from app.db.session import get_db
 from app.models import Document, User
-from app.schemas.document import DocumentList, DocumentRead, DownloadUrl
+from app.schemas.document import (
+    DocumentList,
+    DocumentRead,
+    DocumentUpdate,
+    DownloadUrl,
+    SharedDocumentList,
+    SharedDocumentRead,
+)
+from app.schemas.share import ShareCreate, ShareRead
 from app.services import documents as document_service
+from app.services import shares as share_service
+from app.services.access import (
+    Access,
+    DocumentNotFoundError,
+    InsufficientAccessError,
+    get_document_for_user,
+)
 from app.services.storage import StorageService, get_storage
 
 DOWNLOAD_URL_SECONDS = 300
@@ -25,17 +49,47 @@ RedisClient = Annotated[Redis, Depends(get_redis)]
 Storage = Annotated[StorageService, Depends(get_storage)]
 
 
-def get_owned_document(document_id: uuid.UUID, user: CurrentUser, db: Db) -> Document:
-    # 404 for other people's documents too, so nobody can find out which ids exist.
-    document = document_service.get_document(db, user.id, document_id)
-    if document is None:
+Limit = Annotated[int, Query(ge=1, le=100)]
+Offset = Annotated[int, Query(ge=0)]
+
+# A document, and the current user's access to it
+DocumentAccess = tuple[Document, Access]
+
+
+def load_document(
+    db: Session, user: User, document_id: uuid.UUID, required: Access
+) -> DocumentAccess:
+    """Call get_document_for_user, and turn its errors into HTTP responses."""
+    try:
+        return get_document_for_user(db, user, document_id, required)
+    except DocumentNotFoundError as exc:
+        # Also for other people's documents, so nobody can find out which ids exist.
+        raise document_not_found() from exc
+    except InsufficientAccessError as exc:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
-        )
-    return document
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to do this",
+        ) from exc
 
 
-OwnedDocument = Annotated[Document, Depends(get_owned_document)]
+def document_not_found() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
+    )
+
+
+def require_access(required: Access) -> Callable[..., DocumentAccess]:
+    """Make a dependency that loads the document in the URL and checks access."""
+
+    def dependency(document_id: uuid.UUID, user: CurrentUser, db: Db) -> DocumentAccess:
+        return load_document(db, user, document_id, required)
+
+    return dependency
+
+
+ForView = Annotated[DocumentAccess, Depends(require_access("view"))]
+ForEdit = Annotated[DocumentAccess, Depends(require_access("edit"))]
+ForOwner = Annotated[DocumentAccess, Depends(require_access("owner"))]
 
 
 @router.post(
@@ -46,7 +100,7 @@ OwnedDocument = Annotated[Document, Depends(get_owned_document)]
 )
 def upload_document(file: UploadFile, user: CurrentUser, db: Db, storage: Storage):
     try:
-        return document_service.create_document(
+        document = document_service.create_document(
             db,
             storage,
             owner_id=user.id,
@@ -69,26 +123,54 @@ def upload_document(file: UploadFile, user: CurrentUser, db: Db, storage: Storag
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=f"File is larger than {settings.MAX_UPLOAD_MB} MB",
         ) from exc
+    return DocumentRead.from_document(document, "owner")
 
 
 @router.get("", response_model=DocumentList)
-def list_documents(
-    user: CurrentUser,
-    db: Db,
-    limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    offset: Annotated[int, Query(ge=0)] = 0,
+def list_documents(user: CurrentUser, db: Db, limit: Limit = 20, offset: Offset = 0):
+    documents, total = document_service.list_documents(db, user.id, limit, offset)
+    items = [DocumentRead.from_document(document, "owner") for document in documents]
+    return DocumentList(items=items, total=total, limit=limit, offset=offset)
+
+
+# Must come before "/{document_id}", which would match "shared-with-me" too.
+@router.get("/shared-with-me", response_model=SharedDocumentList)
+def list_shared_with_me(
+    user: CurrentUser, db: Db, limit: Limit = 20, offset: Offset = 0
 ):
-    items, total = document_service.list_documents(db, user.id, limit, offset)
-    return {"items": items, "total": total, "limit": limit, "offset": offset}
+    shares, total = share_service.list_shared_with(db, user.id, limit, offset)
+    items = [
+        SharedDocumentRead.from_document(
+            share.document, share.permission, owner_email=share.document.owner.email
+        )
+        for share in shares
+    ]
+    return SharedDocumentList(items=items, total=total, limit=limit, offset=offset)
 
 
 @router.get("/{document_id}", response_model=DocumentRead)
-def get_document(document: OwnedDocument):
-    return document
+def get_document(document_access: ForView):
+    document, access = document_access
+    return DocumentRead.from_document(document, access)
+
+
+@router.patch("/{document_id}", response_model=DocumentRead)
+def rename_document(
+    data: DocumentUpdate, document_access: ForEdit, db: Db, redis: RedisClient
+):
+    document, access = document_access
+    try:
+        document_service.rename_document(db, redis, document, data.filename)
+    except document_service.InvalidFilenameError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid filename"
+        ) from exc
+    return DocumentRead.from_document(document, access)
 
 
 @router.get("/{document_id}/download", response_model=DownloadUrl)
-def download_document(document: OwnedDocument, storage: Storage):
+def download_document(document_access: ForView, storage: Storage):
+    document, _ = document_access
     url = storage.presigned_download_url(
         document.storage_key, document.filename, DOWNLOAD_URL_SECONDS
     )
@@ -97,6 +179,69 @@ def download_document(document: OwnedDocument, storage: Storage):
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_document(
-    document: OwnedDocument, db: Db, storage: Storage, redis: RedisClient
+    document_access: ForOwner, db: Db, storage: Storage, redis: RedisClient
 ):
+    document, _ = document_access
     document_service.delete_document(db, storage, redis, document)
+
+
+@router.post(
+    "/{document_id}/shares",
+    response_model=ShareRead,
+    status_code=status.HTTP_201_CREATED,
+    responses={200: {"model": ShareRead, "description": "Existing share updated"}},
+)
+def share_document(
+    data: ShareCreate,
+    document_access: ForOwner,
+    response: Response,
+    db: Db,
+    redis: RedisClient,
+):
+    document, _ = document_access
+    try:
+        share, created = share_service.share_document(
+            db, redis, document, data.email, data.permission
+        )
+    except share_service.UserNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="No user with that email"
+        ) from exc
+    except share_service.ShareWithSelfError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You can't share a document with yourself",
+        ) from exc
+    except DocumentNotFoundError as exc:
+        raise document_not_found() from exc
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return ShareRead.from_share(share)
+
+
+@router.get("/{document_id}/shares", response_model=list[ShareRead])
+def list_shares(document_access: ForOwner, db: Db):
+    document, _ = document_access
+    shares = share_service.list_shares(db, document.id)
+    return [ShareRead.from_share(share) for share in shares]
+
+
+@router.delete(
+    "/{document_id}/shares/{user_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+def remove_share(
+    document_id: uuid.UUID,
+    user_id: uuid.UUID,
+    user: CurrentUser,
+    db: Db,
+    redis: RedisClient,
+):
+    # Anyone may remove their own share, but only the owner may remove others.
+    required: Access = "view" if user_id == user.id else "owner"
+    load_document(db, user, document_id, required)
+    try:
+        share_service.remove_share(db, redis, document_id, user_id)
+    except share_service.ShareNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Share not found"
+        ) from exc

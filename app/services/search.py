@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import Session
 
-from app.models import Document, User
+from app.models import Document, DocumentShare, User
 from app.schemas.search import SearchDocument, SearchHit
 
 MAX_HITS_PER_DOCUMENT = 3
@@ -34,8 +34,11 @@ HEADLINE_OPTIONS = (
 
 
 def accessible_documents_filter(user: User) -> sa.ColumnElement[bool]:
-    """The documents this user may search. The only place to change for sharing."""
-    return Document.owner_id == user.id
+    """The documents this user may search: their own, and those shared with them."""
+    shared_ids = sa.select(DocumentShare.document_id).where(
+        DocumentShare.user_id == user.id
+    )
+    return sa.or_(Document.owner_id == user.id, Document.id.in_(shared_ids))
 
 
 def search_documents(
@@ -64,10 +67,21 @@ def search_documents(
             Document.id,
             Document.filename,
             Document.content_type,
+            sa.case(
+                (Document.owner_id == user.id, "owner"),
+                else_=DocumentShare.permission,
+            ).label("access"),
             grouped.c.match_count,
             grouped.c.best_score,
         )
         .join(grouped, grouped.c.document_id == Document.id)
+        .outerjoin(
+            DocumentShare,
+            sa.and_(
+                DocumentShare.document_id == Document.id,
+                DocumentShare.user_id == user.id,
+            ),
+        )
         .order_by(
             grouped.c.best_score.desc(), Document.created_at.desc(), Document.id
         )
@@ -81,6 +95,7 @@ def search_documents(
             document_id=row.id,
             filename=row.filename,
             content_type=row.content_type,
+            access=row.access,
             match_count=row.match_count,
             best_score=row.best_score,
             hits=hits[row.id],

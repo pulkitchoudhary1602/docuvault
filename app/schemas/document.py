@@ -1,12 +1,14 @@
 import uuid
 from datetime import datetime
+from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, Field
+
+from app.models import Document
+from app.services.access import Access
 
 
 class DocumentRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)  # build from a Document model
-
     id: uuid.UUID
     filename: str
     content_type: str
@@ -16,10 +18,42 @@ class DocumentRead(BaseModel):
     page_count: int | None
     created_at: datetime
     updated_at: datetime
+    access: Access  # what the current user may do with it
+
+    @classmethod
+    def from_document(cls, document: Document, access: Access, **extra: Any) -> Self:
+        return cls(
+            id=document.id,
+            filename=document.filename,
+            content_type=document.content_type,
+            size_bytes=document.size_bytes,
+            status=document.status,
+            error_message=document.error_message,
+            page_count=document.page_count,
+            created_at=document.created_at,
+            updated_at=document.updated_at,
+            access=access,
+            **extra,
+        )
+
+
+class SharedDocumentRead(DocumentRead):
+    owner_email: str
+
+
+class DocumentUpdate(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
 
 
 class DocumentList(BaseModel):
     items: list[DocumentRead]
+    total: int
+    limit: int
+    offset: int
+
+
+class SharedDocumentList(BaseModel):
+    items: list[SharedDocumentRead]
     total: int
     limit: int
     offset: int

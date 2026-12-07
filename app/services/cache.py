@@ -4,14 +4,19 @@ import hashlib
 import json
 import logging
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import ValidationError
 from redis import Redis
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.redis import REDIS_ERRORS
+from app.models import Document, DocumentShare
 from app.schemas.search import SearchResponse
 
 logger = logging.getLogger(__name__)
@@ -77,9 +82,30 @@ def set_cached_search(redis: Redis, lookup: CacheLookup, response: SearchRespons
         logger.warning("Search cache write failed: %s", exc)
 
 
-def bump_search_version(redis: Redis, user_id: uuid.UUID) -> None:
-    """Invalidate all of the user's cached searches. Call after committing changes."""
+def bump_search_version(redis: Redis, *user_ids: uuid.UUID) -> None:
+    """Invalidate all cached searches of these users. Call after committing changes."""
     try:
-        redis.incr(version_key(user_id))
+        # A pipeline sends everything at once, so if Redis is down we only wait once.
+        with redis.pipeline() as pipeline:
+            for user_id in user_ids:
+                pipeline.incr(version_key(user_id))
+            pipeline.execute()
     except REDIS_ERRORS as exc:
         logger.warning("Search cache invalidation failed: %s", exc)
+
+
+@contextmanager
+def bump_document_audience(
+    db: Session, redis: Redis, document: Document
+) -> Iterator[None]:
+    """Invalidate the cached searches of everyone who can see the document.
+
+    Change and commit inside the `with` block. The users are looked up before it,
+    because deleting a document also deletes its shares, and invalidated after it.
+    """
+    grantee_ids = db.scalars(
+        select(DocumentShare.user_id).where(DocumentShare.document_id == document.id)
+    )
+    user_ids = [document.owner_id, *grantee_ids]
+    yield
+    bump_search_version(redis, *user_ids)

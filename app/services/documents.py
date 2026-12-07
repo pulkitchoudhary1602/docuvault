@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models import Document
-from app.services.cache import bump_search_version
+from app.services.cache import bump_document_audience
 from app.services.extraction import DOCX, PDF, TXT
 from app.services.storage import StorageService
 from app.tasks.documents import process_document
@@ -35,6 +35,10 @@ class EmptyFileError(Exception):
 
 class FileTooLargeError(Exception):
     """The file is larger than MAX_UPLOAD_MB."""
+
+
+class InvalidFilenameError(Exception):
+    """The filename has no usable characters."""
 
 
 def clean_filename(filename: str) -> str:
@@ -127,23 +131,32 @@ def list_documents(
     return list(items), total
 
 
-def get_document(
-    db: Session, owner_id: uuid.UUID, document_id: uuid.UUID
-) -> Document | None:
-    """Return the document, or None if it doesn't exist or has another owner."""
-    return db.scalar(
-        select(Document).where(
-            Document.id == document_id, Document.owner_id == owner_id
-        )
-    )
+def new_display_name(new_name: str, old_name: str) -> str:
+    """Clean up a new filename, and give it the old one's extension."""
+    path = PurePosixPath(clean_filename(new_name))
+    # Only drop real extensions: in "report.v2", the ".v2" is part of the name.
+    stem = path.stem if path.suffix.lower() in ALLOWED_TYPES else path.name
+    if not stem.strip(" ."):
+        raise InvalidFilenameError
+    return clean_filename(stem + PurePosixPath(old_name).suffix)
+
+
+def rename_document(
+    db: Session, redis: Redis, document: Document, filename: str
+) -> None:
+    """Change the filename users see. The stored file keeps its key."""
+    filename = new_display_name(filename, document.filename)
+    with bump_document_audience(db, redis, document):
+        document.filename = filename
+        db.commit()
+    db.refresh(document)
 
 
 def delete_document(
     db: Session, storage: StorageService, redis: Redis, document: Document
 ) -> None:
-    owner_id = document.owner_id
-    # File first: if the row delete then fails, the request can simply be retried.
-    storage.delete(document.storage_key)
-    db.delete(document)
-    db.commit()
-    bump_search_version(redis, owner_id)
+    with bump_document_audience(db, redis, document):
+        # File first: if the row delete then fails, the request can be retried.
+        storage.delete(document.storage_key)
+        db.delete(document)
+        db.commit()

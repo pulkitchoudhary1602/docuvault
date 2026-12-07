@@ -212,6 +212,45 @@ def test_other_user_sees_nothing(client, add_document, search):
     assert (body["total"], body["results"]) == (0, [])
 
 
+def test_shared_document(client, alice, add_document, search):
+    document_id = add_document("shared.txt", "apple")
+    add_document("private.txt", "apple")
+    processing_id = add_document("processing.txt", "apple", status="processing")
+    bob = auth_headers(client, "bob@example.com")
+    carol = auth_headers(client, "carol@example.com")
+    bob_id = client.get("/auth/me", headers=bob).json()["id"]
+
+    def share(shared_id, email, permission):
+        response = client.post(
+            f"/documents/{shared_id}/shares",
+            headers=alice,
+            json={"email": email, "permission": permission},
+        )
+        assert response.status_code == 201
+
+    assert search("apple", headers=bob)["total"] == 0
+
+    share(document_id, "bob@example.com", "view")
+    share(document_id, "carol@example.com", "edit")
+    share(processing_id, "bob@example.com", "view")
+
+    for headers, access in ((bob, "view"), (carol, "edit")):
+        body = search("apple", headers=headers)
+        assert body["total"] == 1
+        [result] = body["results"]
+        assert (result["filename"], result["access"]) == ("shared.txt", access)
+        assert result["match_count"] == 1
+    # Alice sees each document once, however many people it's shared with.
+    results = search("apple")["results"]
+    assert sorted(r["filename"] for r in results) == ["private.txt", "shared.txt"]
+    assert {r["access"] for r in results} == {"owner"}
+
+    client.delete(f"/documents/{document_id}/shares/{bob_id}", headers=alice)
+
+    assert search("apple", headers=bob)["total"] == 0
+    assert search("apple", headers=carol)["total"] == 1
+
+
 @pytest.mark.parametrize("status", ["processing", "failed"])
 def test_only_ready_documents(add_document, search, status):
     add_document("a.txt", "apple", status=status)

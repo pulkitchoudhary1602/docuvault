@@ -9,7 +9,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from app.core.redis import get_redis
 from app.db.session import SessionLocal
 from app.models import Document, DocumentPage
-from app.services.cache import bump_search_version
+from app.services.cache import bump_document_audience
 from app.services.extraction import ExtractionError, extract_pages
 from app.services.storage import get_storage
 from app.tasks.celery_app import celery_app
@@ -76,32 +76,36 @@ def extract_and_save(document_id: uuid.UUID) -> None:
     pages = extract_pages(data, content_type)
 
     logger.info("Document %s: saving %s pages", document_id, len(pages))
-    with SessionLocal.begin() as db:  # one transaction: commits at the end
+    with SessionLocal() as db:
         # Lock the row, in case another worker is processing the same document.
         document = db.get(Document, document_id, with_for_update=True)
         if document is None or document.status == "ready":
             logger.info("Document %s: deleted or already processed", document_id)
             return
-        db.execute(delete(DocumentPage).where(DocumentPage.document_id == document_id))
-        db.add_all(
-            DocumentPage(document_id=document_id, page_number=number, content=content)
-            for number, content in enumerate(pages, start=1)
-            if content
-        )
-        document.page_count = len(pages)
-        document.status = "ready"
-        document.error_message = None
-        owner_id = document.owner_id
-    bump_search_version(get_redis(), owner_id)
+        with bump_document_audience(db, get_redis(), document):
+            db.execute(
+                delete(DocumentPage).where(DocumentPage.document_id == document_id)
+            )
+            db.add_all(
+                DocumentPage(
+                    document_id=document_id, page_number=number, content=content
+                )
+                for number, content in enumerate(pages, start=1)
+                if content
+            )
+            document.page_count = len(pages)
+            document.status = "ready"
+            document.error_message = None
+            db.commit()  # everything above is one transaction
     logger.info("Document %s: ready", document_id)
 
 
 def mark_failed(document_id: str, message: str) -> None:
-    with SessionLocal.begin() as db:
+    with SessionLocal() as db:
         document = db.get(Document, uuid.UUID(document_id), with_for_update=True)
         if document is None or document.status == "ready":
             return
-        document.status = "failed"
-        document.error_message = message
-        owner_id = document.owner_id
-    bump_search_version(get_redis(), owner_id)
+        with bump_document_audience(db, get_redis(), document):
+            document.status = "failed"
+            document.error_message = message
+            db.commit()

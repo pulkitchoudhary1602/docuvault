@@ -1,0 +1,110 @@
+import uuid
+
+from redis import Redis
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, contains_eager, joinedload
+
+from app.models import Document, DocumentShare
+from app.services.access import DocumentNotFoundError
+from app.services.auth import get_user_by_email
+from app.services.cache import bump_search_version
+
+
+class UserNotFoundError(Exception):
+    """No user has this email."""
+
+
+class ShareWithSelfError(Exception):
+    """The owner tried to share a document with themselves."""
+
+
+class ShareNotFoundError(Exception):
+    """The document isn't shared with this user."""
+
+
+def find_share(
+    db: Session, document_id: uuid.UUID, user_id: uuid.UUID
+) -> DocumentShare | None:
+    return db.scalar(
+        select(DocumentShare).where(
+            DocumentShare.document_id == document_id, DocumentShare.user_id == user_id
+        )
+    )
+
+
+def share_document(
+    db: Session, redis: Redis, document: Document, email: str, permission: str
+) -> tuple[DocumentShare, bool]:
+    """Create or update a share. Returns the share and whether it is new."""
+    grantee = get_user_by_email(db, email)
+    if grantee is None:
+        raise UserNotFoundError
+    if grantee.id == document.owner_id:
+        raise ShareWithSelfError
+    document_id, grantee_id = document.id, grantee.id
+
+    share = find_share(db, document_id, grantee_id)
+    created = share is None
+    if share is None:
+        share = DocumentShare(document_id=document_id, user_id=grantee_id)
+        db.add(share)
+    share.permission = permission
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        # Another request just created the same share, or deleted the document.
+        share = find_share(db, document_id, grantee_id)
+        if share is None:
+            raise DocumentNotFoundError from exc
+        created = False
+        share.permission = permission
+        db.commit()
+    db.refresh(share)
+    bump_search_version(redis, grantee_id)
+    return share, created
+
+
+def list_shares(db: Session, document_id: uuid.UUID) -> list[DocumentShare]:
+    return list(
+        db.scalars(
+            select(DocumentShare)
+            .where(DocumentShare.document_id == document_id)
+            .options(joinedload(DocumentShare.user))
+            .order_by(DocumentShare.created_at, DocumentShare.id)
+        )
+    )
+
+
+def remove_share(
+    db: Session, redis: Redis, document_id: uuid.UUID, user_id: uuid.UUID
+) -> None:
+    share = find_share(db, document_id, user_id)
+    if share is None:
+        raise ShareNotFoundError
+    db.delete(share)
+    db.commit()
+    bump_search_version(redis, user_id)
+
+
+def list_shared_with(
+    db: Session, user_id: uuid.UUID, limit: int, offset: int
+) -> tuple[list[DocumentShare], int]:
+    """Return one page of the shares a user received, newest first, and the total.
+
+    Each share has its document, and the document its owner, already loaded.
+    """
+    received = DocumentShare.user_id == user_id
+    total = db.scalar(select(func.count()).select_from(DocumentShare).where(received)) or 0
+    shares = db.scalars(
+        select(DocumentShare)
+        .join(DocumentShare.document)
+        .join(Document.owner)
+        .options(contains_eager(DocumentShare.document).contains_eager(Document.owner))
+        .where(received)
+        .order_by(DocumentShare.created_at.desc(), DocumentShare.id)
+        .limit(limit)
+        .offset(offset)
+    )
+    return list(shares), total

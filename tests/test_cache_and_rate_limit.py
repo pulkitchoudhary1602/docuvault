@@ -51,6 +51,7 @@ def searches(monkeypatch):
             document_id=uuid.uuid4(),
             filename=f"{user.email}.txt",
             content_type="text/plain",
+            access="owner",
             match_count=1,
             best_score=0.5,
             hits=[],
@@ -151,6 +152,78 @@ def test_users_never_share_results(client, alice, bob):
 
     assert response.headers["X-Cache"] == "MISS"
     assert response.json()["results"][0]["filename"] == "bob@example.com.txt"
+
+
+# --- Cache of shared documents ---
+
+
+@pytest.fixture
+def shared_url(client, alice, bob):
+    """The URL of a document that Alice shares with Bob."""
+    url = f"/documents/{upload(client, alice).json()['id']}"
+    set_permission(client, alice, url, "view")
+    return url
+
+
+def set_permission(client, headers, url, permission):
+    body = {"email": "bob@example.com", "permission": permission}
+    response = client.post(f"{url}/shares", headers=headers, json=body)
+    assert response.status_code in (200, 201)
+
+
+def fill_cache(client, *users):
+    for headers in users:
+        search(client, headers)
+        assert search(client, headers).headers["X-Cache"] == "HIT"
+
+
+def test_sharing_invalidates_the_grantees_cache(client, alice, bob):
+    url = f"/documents/{upload(client, alice).json()['id']}"
+    fill_cache(client, alice, bob)
+
+    set_permission(client, alice, url, "view")
+
+    assert search(client, bob).headers["X-Cache"] == "MISS"
+    assert search(client, alice).headers["X-Cache"] == "HIT"  # nothing changed for her
+
+
+def test_changing_a_share_invalidates_the_grantees_cache(
+    client, alice, bob, shared_url
+):
+    fill_cache(client, bob)
+
+    set_permission(client, alice, shared_url, "edit")
+
+    assert search(client, bob).headers["X-Cache"] == "MISS"
+
+
+def test_revoking_invalidates_the_grantees_cache(client, alice, bob, shared_url):
+    bob_id = client.get("/auth/me", headers=bob).json()["id"]
+    fill_cache(client, bob)
+
+    response = client.delete(f"{shared_url}/shares/{bob_id}", headers=alice)
+
+    assert response.status_code == 204
+    assert search(client, bob).headers["X-Cache"] == "MISS"
+
+
+def test_deleting_invalidates_everyones_cache(client, alice, bob, shared_url):
+    fill_cache(client, alice, bob)
+
+    assert client.delete(shared_url, headers=alice).status_code == 204
+
+    assert search(client, alice).headers["X-Cache"] == "MISS"
+    assert search(client, bob).headers["X-Cache"] == "MISS"
+
+
+def test_renaming_invalidates_everyones_cache(client, alice, bob, shared_url):
+    fill_cache(client, alice, bob)
+
+    response = client.patch(shared_url, headers=alice, json={"filename": "new.txt"})
+
+    assert response.status_code == 200
+    assert search(client, alice).headers["X-Cache"] == "MISS"
+    assert search(client, bob).headers["X-Cache"] == "MISS"
 
 
 # --- Rate limit ---
@@ -279,4 +352,8 @@ def test_everything_else_works_without_redis(client, redis_server):
     uploaded = upload(client, headers)
     assert uploaded.status_code == 201
     url = f"/documents/{uploaded.json()['id']}"
+    auth_headers(client, "bob@example.com")
+    set_permission(client, headers, url, "view")
+    renamed = client.patch(url, headers=headers, json={"filename": "new.txt"})
+    assert renamed.status_code == 200
     assert client.delete(url, headers=headers).status_code == 204

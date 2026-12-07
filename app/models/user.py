@@ -11,6 +11,7 @@ from app.db.base import Base
 
 if TYPE_CHECKING:  # avoids a circular import at runtime
     from app.models.document import Document
+    from app.models.document_share import DocumentShare
 
 
 class User(Base):
@@ -27,7 +28,11 @@ class User(Base):
         DateTime(timezone=True), server_default=func.now()
     )
 
-    # passive_deletes: let the database's ON DELETE CASCADE remove the documents.
+    # passive_deletes: let the database's ON DELETE CASCADE remove documents and shares.
     documents: Mapped[list[Document]] = relationship(
         back_populates="owner", cascade="all, delete-orphan", passive_deletes=True
+    )
+    # Shares this user received. The ones they gave are in Document.shares.
+    shares: Mapped[list[DocumentShare]] = relationship(
+        back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )

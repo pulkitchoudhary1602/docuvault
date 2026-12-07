@@ -49,7 +49,7 @@ Check http://localhost:8001/health, or browse the API docs at http://localhost:8
 
 ## Search
 
-`GET /search?q=...` searches the text of your processed documents. It needs a login token,
+`GET /search?q=...` searches the text of your processed documents, and those shared with you. It needs a login token,
 and also takes `limit` (default 10, max 50) and `offset`.
 
 | To find | `q` | Request |
@@ -67,6 +67,28 @@ Invoke-RestMethod "http://localhost:8001/search?q=annual+report" -Headers $heade
 All the words have to be on the same page. Likewise, `-word` only excludes pages with that
 word, so a document can still match on its other pages.
 
+## Permissions
+
+A document's owner can share it with other users, with `view` or `edit` permission.
+
+| Action | Request | Owner | Edit | View | No access |
+| --- | --- | --- | --- | --- | --- |
+| See details | `GET /documents/{id}` | yes | yes | yes | 404 |
+| Download | `GET /documents/{id}/download` | yes | yes | yes | 404 |
+| Find in search | `GET /search` | yes | yes | yes | not in results |
+| Rename | `PATCH /documents/{id}` | yes | yes | 403 | 404 |
+| Delete | `DELETE /documents/{id}` | yes | 403 | 403 | 404 |
+| Share, or change a share | `POST /documents/{id}/shares` | yes | 403 | 403 | 404 |
+| List shares | `GET /documents/{id}/shares` | yes | 403 | 403 | 404 |
+| Remove someone's share | `DELETE /documents/{id}/shares/{user_id}` | yes | own only | own only | 404 |
+
+`GET /documents` lists the documents you own, and `GET /documents/shared-with-me` the ones
+shared with you.
+
+**Why 404 and not 403?** Without access, you get the same 404 as for a document that doesn't
+exist. A 403 would reveal that it does. Once a document is shared with you, you already know
+it exists, so doing more than you're allowed to gives an honest 403.
+
 ## Caching and rate limiting
 
 Both use Redis (database 1). If Redis is down, they are skipped with a warning in the log.
@@ -77,9 +99,10 @@ Both use Redis (database 1). If Redis is down, they are skipped with a warning i
 search:{user_id}:v{version}:{sha256 of query, limit and offset}
 ```
 
-`version` is a counter per user, in `search_version:{user_id}`. When one of the user's
-documents finishes processing or is deleted, the counter goes up by one. The next search
-then uses a new key, so all the old results are ignored, and they expire by themselves.
+`version` is a counter per user, in `search_version:{user_id}`. When a document
+changes (it finishes processing, or is renamed or deleted), the counter goes up by one for
+its owner and everyone it's shared with. Changing a share does this for that user. The next
+search then uses a new key, so all the old results are ignored, and they expire by themselves.
 
 **Rate limits.** Each request adds one to
 `ratelimit:{name}:{user id or IP}:{start of the time window}`. Over the limit, the response

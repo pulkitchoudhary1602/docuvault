@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.core.config import settings
-from app.models import Document, DocumentPage, User
+from app.models import Document, DocumentPage, DocumentShare, User
 from app.services.extraction import PDF, TXT
 from app.tasks import documents as tasks
 from app.tasks.documents import process_document
@@ -189,15 +189,23 @@ def test_unexpected_error_marks_document_failed(
     ("data", "status"), [(b"hello", "ready"), (b" ", "failed")]
 )
 def test_finishing_invalidates_cached_searches(
-    add_document, get_document, redis_client, data, status
+    add_document, get_document, db_sessionmaker, redis_client, data, status
 ):
     document_id = add_document(data)
+    with db_sessionmaker.begin() as db:
+        grantee = User(email="grantee@example.com", password_hash="x")
+        db.add(
+            DocumentShare(document_id=document_id, user=grantee, permission="view")
+        )
+        db.flush()
+        grantee_id = grantee.id
 
     process_document(str(document_id))
 
     document = get_document(document_id)
     assert document.status == status
     assert redis_client.get(f"search_version:{document.owner_id}") == "1"
+    assert redis_client.get(f"search_version:{grantee_id}") == "1"
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ from app.db.base import Base
 
 if TYPE_CHECKING:  # avoids a circular import at runtime
     from app.models.document_page import DocumentPage
+    from app.models.document_share import DocumentShare
     from app.models.user import User
 
 
@@ -40,11 +41,14 @@ class Document(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
-    # passive_deletes: let the database's ON DELETE CASCADE remove the pages.
+    # passive_deletes: let the database's ON DELETE CASCADE remove pages and shares.
     pages: Mapped[list[DocumentPage]] = relationship(
         back_populates="document",
         cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="DocumentPage.page_number",
+    )
+    shares: Mapped[list[DocumentShare]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", passive_deletes=True
     )
     owner: Mapped[User] = relationship(back_populates="documents")
