@@ -151,6 +151,128 @@ After that, the client can send `{"type": "ping"}` to get `{"type": "pong"}`.
 misses them. After reconnecting, get the current state with `GET /documents` and
 `GET /documents/shared-with-me`.
 
+## Webhooks
+
+With a webhook, DocuVault sends your events to your own server, as HTTP POST requests.
+
+| Request | What it does |
+| --- | --- |
+| `POST /webhooks` | Add a webhook: `{"url": "https://...", "events": [...]}` (all events if left out) |
+| `GET /webhooks`, `GET /webhooks/{id}` | Show your webhooks |
+| `PATCH /webhooks/{id}` | Change `url`, `events` or `is_active` |
+| `DELETE /webhooks/{id}` | Remove a webhook |
+| `POST /webhooks/{id}/rotate-secret` | Replace the secret |
+| `POST /webhooks/{id}/test` | Send a `webhook.test` event |
+| `GET /webhooks/{id}/deliveries` | Show what was sent (filter with `?status=failed`) |
+| `GET /webhooks/{id}/deliveries/{delivery_id}` | Show one delivery, including its payload |
+| `POST /webhooks/{id}/deliveries/{delivery_id}/redeliver` | Send it again |
+
+The secret is only shown when you add the webhook or rotate the secret.
+
+### What you receive
+
+The events are `document.processed`, `document.shared` and `document.share_revoked`, in the
+same format as [real-time notifications](#real-time-notifications):
+
+```json
+{
+  "id": "0b0f5e0e-6f0c-4c1e-9a55-0d8f7d3c2b11",
+  "type": "document.shared",
+  "timestamp": "2026-01-31T12:00:00.000000+00:00",
+  "data": {
+    "document_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    "filename": "report.pdf",
+    "permission": "view",
+    "shared_by": "alice@example.com"
+  }
+}
+```
+
+| Header | Value |
+| --- | --- |
+| `Content-Type` | `application/json` |
+| `User-Agent` | `DocuVault-Webhooks/1.0` |
+| `X-DocuVault-Event` | The event type |
+| `X-DocuVault-Delivery` | The delivery's id, the same for every attempt |
+| `X-DocuVault-Timestamp` | When it was sent (Unix time, in seconds) |
+| `X-DocuVault-Signature` | `v1=` and the signature |
+
+### Checking the signature
+
+Anyone can send requests to your URL, so check that they're from DocuVault. The signature is:
+
+```
+HMAC-SHA256(key = the secret, including "whsec_",
+            message = timestamp + "." + request body)    as lowercase hex
+```
+
+Use the exact bytes of the body, before parsing the JSON. Reject timestamps more than
+5 minutes off, so that nobody can send you a captured request again later.
+
+```python
+import hashlib
+import hmac
+import time
+
+
+def verify_signature(secret, header, timestamp, body, tolerance=300):
+    try:
+        seconds = int(timestamp)
+    except ValueError:
+        return False
+    if abs(time.time() - seconds) > tolerance:
+        return False
+    message = f"{seconds}.".encode() + body
+    digest = hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(f"v1={digest}".encode(), header.encode())
+```
+
+### Retries
+
+Answer with any 2xx status within 5 seconds.
+
+| Answer | What happens |
+| --- | --- |
+| 2xx | Success |
+| 5xx, 408, 429, timeout or network error | Retried after 30 seconds, 2 minutes, 10 minutes, 1 hour and 6 hours (plus up to 20%), then failed |
+| 3xx or other 4xx | Failed right away (redirects aren't followed) |
+
+After 10 failed deliveries in a row, the webhook is disabled. To enable it again, set
+`is_active` to `true`.
+
+**At-least-once delivery.** You may get the same delivery twice, for example if your answer
+got lost. Remember the `X-DocuVault-Delivery` ids you've handled, and ignore repeats.
+
+### Security
+
+- **Internal services are off limits.** Otherwise a user could make DocuVault call servers
+  that only it can reach (an "SSRF" attack). URLs must use `https`, and every address of the
+  hostname must be public. This is checked when you save the URL and again before each
+  request, which then goes to exactly the address that was checked.
+- **Secrets are stored unencrypted.** Unlike a password, a secret can't be hashed, because
+  it's needed to make signatures. So someone who can read the database can forge them. In
+  that case, rotate the secrets. Encrypting them would be safer, but needs a key to manage.
+
+### Trying it out
+
+1. In `.env`, set `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true` (only for development), and restart
+   the API and the worker.
+2. Add a webhook with the URL `http://127.0.0.1:9100/`, and copy the secret.
+3. Start the receiver, and then call `POST /webhooks/{id}/test`:
+
+```powershell
+python scripts/webhook_receiver.py --secret whsec_...
+```
+
+`--port` changes the port, and `--fail-rate 0.5` makes half of the answers errors, to see
+retries.
+
+### Known gaps
+
+- If Redis is down when an event happens, its deliveries stay `pending`. The same goes for
+  deliveries that were waiting when their webhook was disabled. A periodic job that picks
+  these up is planned; until then, use `redeliver`.
+
 ## Caching and rate limiting
 
 Both use Redis (database 1). If Redis is down, they are skipped with a warning in the log.
@@ -189,6 +311,7 @@ registrations are counted per IP address, so behind a reverse proxy, configure u
 | `UPLOAD_RATE_LIMIT` | 10 |
 | `SEARCH_RATE_LIMIT` | 30 |
 | `AUTH_RATE_LIMIT` | 10 |
+| `WEBHOOK_RATE_LIMIT` (adding webhooks) | 10 |
 
 ## Tests
 

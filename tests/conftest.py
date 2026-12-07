@@ -15,6 +15,13 @@ os.environ["RATE_LIMIT_WINDOW_SECONDS"] = "60"
 os.environ["UPLOAD_RATE_LIMIT"] = "10"
 os.environ["SEARCH_RATE_LIMIT"] = "30"
 os.environ["AUTH_RATE_LIMIT"] = "10"
+os.environ["WEBHOOK_RATE_LIMIT"] = "10"
+os.environ["WEBHOOK_TIMEOUT_SECONDS"] = "5"
+os.environ["WEBHOOK_MAX_ATTEMPTS"] = "6"
+os.environ["WEBHOOK_RETRY_DELAYS_SECONDS"] = "[30, 120, 600, 3600, 21600]"
+os.environ["WEBHOOK_DISABLE_AFTER_FAILURES"] = "10"
+os.environ["WEBHOOK_MAX_ENDPOINTS_PER_USER"] = "5"
+os.environ["WEBHOOK_ALLOW_PRIVATE_NETWORKS"] = "false"
 
 import pytest
 from fakeredis import FakeRedis, FakeServer
@@ -31,6 +38,7 @@ from app.main import app as fastapi_app
 from app.services.notifications import InMemoryEventBus, get_event_bus
 from app.services.storage import get_storage
 from app.tasks.documents import process_document
+from app.tasks.webhooks import deliver_webhook
 
 
 class FakeStorage:
@@ -103,7 +111,15 @@ def queued(monkeypatch):
 
 
 @pytest.fixture
-def client(db_sessionmaker, storage, queued, redis_client, bus):
+def queued_webhooks(monkeypatch):
+    """Like queued, for webhook deliveries."""
+    delivery_ids = []
+    monkeypatch.setattr(deliver_webhook, "delay", delivery_ids.append)
+    return delivery_ids
+
+
+@pytest.fixture
+def client(db_sessionmaker, storage, queued, queued_webhooks, redis_client, bus):
     def override_get_db():
         db = db_sessionmaker()
         try:

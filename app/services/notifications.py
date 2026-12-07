@@ -128,17 +128,25 @@ def get_event_bus() -> EventBus:
     return RedisEventBus()
 
 
-def publish_event(
-    bus: EventBus, user_id: uuid.UUID, type: str, data: dict[str, Any]
-) -> None:
-    """Send an event to a user. Never raises: notifications are not essential."""
-    event = {
+def make_event(type: str, data: dict[str, Any]) -> dict[str, Any]:
+    return {
         "id": str(uuid.uuid4()),
         "type": type,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "data": data,
     }
+
+
+def publish_event(
+    bus: EventBus, user_id: uuid.UUID, type: str, data: dict[str, Any]
+) -> dict[str, Any]:
+    """Send an event to a user's WebSockets, and return the event.
+
+    Never raises: notifications are not essential.
+    """
+    event = make_event(type, data)
     try:
         bus.publish(user_id, json.dumps(event))
     except Exception as exc:
         logger.warning("Could not publish %s event: %s", type, exc)
+    return event

@@ -43,6 +43,19 @@ class Settings(BaseSettings):
     UPLOAD_RATE_LIMIT: int = Field(default=10, gt=0)
     SEARCH_RATE_LIMIT: int = Field(default=30, gt=0)
     AUTH_RATE_LIMIT: int = Field(default=10, gt=0)
+    WEBHOOK_RATE_LIMIT: int = Field(default=10, gt=0)
+
+    WEBHOOK_TIMEOUT_SECONDS: float = Field(default=5, gt=0)
+    WEBHOOK_MAX_ATTEMPTS: int = Field(default=6, gt=0, le=20)
+    # Wait this long after the 1st, 2nd, 3rd... failed attempt
+    WEBHOOK_RETRY_DELAYS_SECONDS: list[int] = Field(
+        default=[30, 120, 600, 3600, 21600], min_length=1
+    )
+    WEBHOOK_DISABLE_AFTER_FAILURES: int = Field(default=10, gt=0)
+    WEBHOOK_MAX_ENDPOINTS_PER_USER: int = Field(default=5, gt=0)
+    # Only for development: lets webhooks reach localhost, also without https
+    WEBHOOK_ALLOW_PRIVATE_NETWORKS: bool = False
+    WEBHOOK_SIGNATURE_TOLERANCE_SECONDS: int = Field(default=300, gt=0)
 
     @property
     def DATABASE_URL(self) -> str:

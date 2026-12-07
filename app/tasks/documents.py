@@ -11,12 +11,9 @@ from app.core.redis import get_redis
 from app.db.session import SessionLocal
 from app.models import Document, DocumentPage
 from app.services.cache import bump_document_audience
+from app.services.events import emit_event
 from app.services.extraction import ExtractionError, extract_pages
-from app.services.notifications import (
-    DOCUMENT_PROCESSED,
-    get_event_bus,
-    publish_event,
-)
+from app.services.notifications import DOCUMENT_PROCESSED, get_event_bus
 from app.services.storage import get_storage
 from app.tasks.celery_app import celery_app
 
@@ -123,4 +120,4 @@ def commit_final_status(db: Session, document: Document) -> None:
     }
     with bump_document_audience(db, get_redis(), document):
         db.commit()
-    publish_event(get_event_bus(), owner_id, DOCUMENT_PROCESSED, data)
+    emit_event(db, get_event_bus(), owner_id, DOCUMENT_PROCESSED, data)

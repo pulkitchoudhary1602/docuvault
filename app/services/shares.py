@@ -9,11 +9,11 @@ from app.models import Document, DocumentShare
 from app.services.access import DocumentNotFoundError
 from app.services.auth import get_user_by_email
 from app.services.cache import bump_search_version
+from app.services.events import emit_event
 from app.services.notifications import (
     DOCUMENT_SHARE_REVOKED,
     DOCUMENT_SHARED,
     EventBus,
-    publish_event,
 )
 
 
@@ -80,7 +80,7 @@ def share_document(
         db.commit()
     db.refresh(share)
     bump_search_version(redis, grantee_id)
-    publish_event(bus, grantee_id, DOCUMENT_SHARED, event_data)
+    emit_event(db, bus, grantee_id, DOCUMENT_SHARED, event_data)
     return share, created
 
 
@@ -112,7 +112,7 @@ def remove_share(
     db.commit()
     bump_search_version(redis, user_id)
     if revoked_by_owner:  # not when users remove their own share
-        publish_event(bus, user_id, DOCUMENT_SHARE_REVOKED, event_data)
+        emit_event(db, bus, user_id, DOCUMENT_SHARE_REVOKED, event_data)
 
 
 def list_shared_with(

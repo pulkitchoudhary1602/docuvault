@@ -6,7 +6,7 @@ celery_app = Celery(
     "docuvault",
     broker=settings.REDIS_URL,
     backend=settings.REDIS_URL,
-    include=["app.tasks.documents"],
+    include=["app.tasks.documents", "app.tasks.webhooks"],
 )
 
 celery_app.conf.update(
