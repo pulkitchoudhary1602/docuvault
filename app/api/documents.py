@@ -37,6 +37,7 @@ from app.services.access import (
     InsufficientAccessError,
     get_document_for_user,
 )
+from app.services.cache import bump_search_version
 from app.services.notifications import EventBus, get_event_bus
 from app.services.storage import StorageService, get_storage
 
@@ -100,7 +101,9 @@ ForOwner = Annotated[DocumentAccess, Depends(require_access("owner"))]
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(rate_limit("upload", "UPLOAD_RATE_LIMIT", per_user=True))],
 )
-def upload_document(file: UploadFile, user: CurrentUser, db: Db, storage: Storage):
+def upload_document(
+    file: UploadFile, user: CurrentUser, db: Db, storage: Storage, redis: RedisClient
+):
     try:
         document = document_service.create_document(
             db,
@@ -125,6 +128,8 @@ def upload_document(file: UploadFile, user: CurrentUser, db: Db, storage: Storag
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=f"File is larger than {settings.MAX_UPLOAD_MB} MB",
         ) from exc
+    # Its name can be found right away, even before the text is extracted.
+    bump_search_version(redis, user.id)
     return DocumentRead.from_document(document, "owner")
 
 

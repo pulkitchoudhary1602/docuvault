@@ -1,0 +1,48 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', Seravek, 'Gill Sans Nova', Ubuntu, 'Noto Sans',
+    sans-serif;
+  --color-ink: #16293d;
+  --color-muted: #51647a;
+  --color-desk: #e8eef4; /* the page behind the folder */
+  --color-tab: #d9e3ec;
+  --color-edge: #8296aa;
+  --color-accent: #0b5c74;
+  --color-accent-dark: #084659;
+  --color-danger: #a8202d;
+  --color-danger-soft: #fdecec;
+}
+
+@layer base {
+  body {
+    @apply bg-desk font-sans leading-normal text-ink;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-accent;
+  }
+}
+
+@layer components {
+  .button-primary {
+    @apply cursor-pointer rounded bg-accent px-4 py-2.5 font-semibold text-white;
+    @apply hover:bg-accent-dark disabled:cursor-wait disabled:opacity-70;
+  }
+
+  .button-danger {
+    @apply cursor-pointer rounded bg-danger px-3 py-1.5 font-semibold text-white;
+    @apply hover:brightness-90 disabled:cursor-wait disabled:opacity-70;
+  }
+
+  /* For the actions of a document, which repeat on every row */
+  .button-link {
+    @apply cursor-pointer rounded px-1 font-semibold text-accent underline-offset-2;
+    @apply hover:underline disabled:cursor-wait disabled:opacity-60;
+  }
+
+  .button-quiet {
+    @apply cursor-pointer rounded border border-edge bg-white px-3 py-1.5 font-semibold;
+    @apply hover:bg-desk disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-white;
+  }
+}

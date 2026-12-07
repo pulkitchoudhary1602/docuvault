@@ -10,7 +10,7 @@ from app.core.rate_limit import rate_limit
 from app.core.redis import get_redis
 from app.db.session import get_db
 from app.models import User
-from app.schemas.search import SearchResponse
+from app.schemas.search import SearchResponse, SearchScope
 from app.services.cache import get_cached_search, set_cached_search
 from app.services.search import search_documents
 
@@ -34,13 +34,16 @@ def search(
     ],
     limit: Annotated[int, Query(ge=1, le=50)] = 10,
     offset: Annotated[int, Query(ge=0)] = 0,
+    scope: Annotated[
+        SearchScope, Query(description="Where to search: filenames, contents or both")
+    ] = "all",
 ):
-    cached = get_cached_search(redis, user.id, q, limit, offset)
+    cached = get_cached_search(redis, user.id, q, limit, offset, scope)
     response.headers["X-Cache"] = cached.status
     if cached.response is not None:
         return cached.response
 
-    results, total = search_documents(db, user, q, limit, offset)
+    results, total = search_documents(db, user, q, limit, offset, scope)
     result = SearchResponse(
         query=q, total=total, limit=limit, offset=offset, results=results
     )

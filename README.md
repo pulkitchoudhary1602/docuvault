@@ -55,10 +55,56 @@ These have working defaults: `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_REGION`, `MAX_U
 
 Check http://localhost:8001/health, or browse the API docs at http://localhost:8001/docs.
 
+## Frontend
+
+The web app is in `frontend/` (React, Vite, TypeScript). It needs Node.js, and the API running
+on port 8001.
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Then open http://localhost:5173. The dev server passes on requests to `/api/...` to the API, so
+no CORS settings are needed.
+
+| Screen | What it does |
+| --- | --- |
+| Log in, Create account | Logs you in, and takes you back to where you wanted to go |
+| My documents | Upload files (drag them in, or click), and download, rename or delete them |
+| Shared with me | Other people's documents. You can rename those you may edit |
+| Search | Type in the box at the top to search inside all these documents. The search is in the URL, so you can bookmark it |
+
+Documents that are still processing are checked every 3 seconds.
+
+Run the tests with `npm test`. They don't need the API.
+
+**Where the login token is kept.** In `sessionStorage`, which is a trade-off:
+
+| Place | Survives a page refresh | Risk |
+| --- | --- | --- |
+| Memory only | No, every refresh logs you out | Lowest |
+| `sessionStorage` | Yes, until the tab is closed | Any script on the page can read it |
+| `localStorage` | Yes, even after closing the browser | The same, but for longer and in all tabs |
+
+Because scripts can read it, the app must stay free of XSS. So never use `innerHTML` or
+`dangerouslySetInnerHTML`.
+
 ## Search
 
-`GET /search?q=...` searches the text of your processed documents, and those shared with you. It needs a login token,
-and also takes `limit` (default 10, max 50) and `offset`.
+`GET /search?q=...` searches the names and contents of your documents, and of those shared with
+you. It needs a login token.
+
+| Parameter | Meaning |
+| --- | --- |
+| `q` | What to search for (2 to 200 characters) |
+| `scope` | Where: `all` (default), `name` or `content` |
+| `limit`, `offset` | Which part of the results (`limit`: default 10, max 50) |
+
+### Contents
+
+Only documents that have been processed are found by their contents.
 
 | To find | `q` | Request |
 | --- | --- | --- |
@@ -74,6 +120,36 @@ Invoke-RestMethod "http://localhost:8001/search?q=annual+report" -Headers $heade
 
 All the words have to be on the same page. Likewise, `-word` only excludes pages with that
 word, so a document can still match on its other pages.
+
+The last word may be incomplete, for results while typing: `pyth` finds "Python". Pages with the
+whole word come first. This isn't done in quotes or after a minus.
+
+### Names
+
+Names are found even while a document is processing, or if that failed. The rules are simpler:
+
+- The name must contain every word. Parts of words count: `mark` finds `sem-marksheet.pdf`.
+- A `"quoted phrase"` counts as one word.
+- With `-word`, the name must not contain the word. At least one other word is needed.
+- `OR` is ignored, so `invoice OR receipt` only finds names with both.
+- Upper and lower case are the same, and `%` and `_` have no special meaning.
+
+### Results
+
+Each document appears once, even if both its name and its contents match. Documents whose name
+matches come first: an exact match, then names that start with the first word, then the others.
+After that, the best content match comes first, and then the newest document.
+
+| Field of a result | Meaning |
+| --- | --- |
+| `matched_in` | `["name"]`, `["content"]` or both |
+| `status` | `processing`, `ready` or `failed` |
+| `filename_highlighted` | The name as safe HTML, with `<mark>` around the matches |
+| `match_count`, `hits` | The number of matching pages, and the best 3. If only the name matches, they are `0` and `[]` |
+
+**Why pg_trgm?** A normal index, or the full-text one, can't find parts of words. The Postgres
+extension `pg_trgm` can, because it indexes every group of three letters. Words of one or two
+letters work too, but the index doesn't help with them.
 
 ## Permissions
 
@@ -289,11 +365,11 @@ registrations are still [limited](#login-limits-without-redis).
 **Search cache.** Results are kept for a short time under this key:
 
 ```
-search:{user_id}:v{version}:{sha256 of query, limit and offset}
+search:{user_id}:v{version}:{sha256 of query, limit, offset and scope}
 ```
 
 `version` is a counter per user, in `search_version:{user_id}`. When a document
-changes (it finishes processing, or is renamed or deleted), the counter goes up by one for
+changes (it is uploaded, finishes processing, or is renamed or deleted), the counter goes up by one for
 its owner and everyone it's shared with. Changing a share does this for that user. The next
 search then uses a new key, so all the old results are ignored, and they expire by themselves.
 

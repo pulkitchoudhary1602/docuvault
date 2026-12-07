@@ -21,6 +21,7 @@ database_url = config.attributes.get("database_url", settings.DATABASE_URL)
 UNMAPPED = {
     ("column", "search_vector"),
     ("index", "ix_document_pages_search_vector"),
+    ("index", "ix_documents_filename_trgm"),
 }
 
 

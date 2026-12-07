@@ -45,11 +45,14 @@ def searches(monkeypatch):
     """Replaces the real search (which needs Postgres), and collects the calls."""
     calls = []
 
-    def fake_search(db, user, q, limit, offset):
+    def fake_search(db, user, q, limit, offset, scope):
         calls.append((user.email, q, limit, offset))
         result = SearchDocument(
             document_id=uuid.uuid4(),
             filename=f"{user.email}.txt",
+            filename_highlighted=f"{user.email}.txt",
+            status="ready",
+            matched_in=["content"],
             content_type="text/plain",
             access="owner",
             match_count=1,
@@ -101,6 +104,13 @@ def test_different_params_are_cached_separately(client, alice, searches, params)
 
     assert search(client, alice, **params).headers["X-Cache"] == "MISS"
     assert len(searches) == 2
+
+
+def test_uploading_invalidates_the_cache(client, alice):
+    search(client, alice)
+    assert upload(client, alice).status_code == 201
+
+    assert search(client, alice).headers["X-Cache"] == "MISS"
 
 
 def test_deleting_a_document_invalidates_the_cache(client, alice):

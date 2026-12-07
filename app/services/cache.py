@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.redis import REDIS_ERRORS, log_redis_error
 from app.models import Document, DocumentShare
-from app.schemas.search import SearchResponse
+from app.schemas.search import SearchResponse, SearchScope
 
 logger = logging.getLogger(__name__)
 
@@ -34,21 +34,31 @@ def version_key(user_id: uuid.UUID) -> str:
 
 
 def search_key(
-    user_id: uuid.UUID, version: str, q: str, limit: int, offset: int
+    user_id: uuid.UUID,
+    version: str,
+    q: str,
+    limit: int,
+    offset: int,
+    scope: SearchScope,
 ) -> str:
     # Search ignores case and extra spaces, so such queries can share a result.
     normalized = " ".join(q.lower().split())
-    params = json.dumps([normalized, limit, offset])
+    params = json.dumps([normalized, limit, offset, scope])
     digest = hashlib.sha256(params.encode()).hexdigest()
     return f"search:{user_id}:v{version}:{digest}"
 
 
 def get_cached_search(
-    redis: Redis, user_id: uuid.UUID, q: str, limit: int, offset: int
+    redis: Redis,
+    user_id: uuid.UUID,
+    q: str,
+    limit: int,
+    offset: int,
+    scope: SearchScope,
 ) -> CacheLookup:
     try:
         version = redis.get(version_key(user_id)) or "0"
-        key = search_key(user_id, version, q, limit, offset)
+        key = search_key(user_id, version, q, limit, offset, scope)
         value = redis.get(key)
     except REDIS_ERRORS as exc:
         log_redis_error(logger, "Search cache read failed", exc)
