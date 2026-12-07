@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import BinaryIO
+from typing import Any, BinaryIO
 from urllib.parse import quote
 
 import boto3
@@ -15,15 +15,35 @@ class StorageService:
     def __init__(self) -> None:
         self.bucket = settings.S3_BUCKET
         self._bucket_ready = False
-        self.client = boto3.client(
+        self._ping_client = None
+        self.client = self._create_client()
+
+    @staticmethod
+    def _create_client(**config: Any):
+        return boto3.client(
             "s3",
             endpoint_url=settings.S3_ENDPOINT_URL,
             region_name=settings.S3_REGION,
             aws_access_key_id=settings.S3_ACCESS_KEY,
             aws_secret_access_key=settings.S3_SECRET_KEY,
             # Path style: http://host/bucket/key instead of http://bucket.host/key
-            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+            config=Config(
+                signature_version="s3v4", s3={"addressing_style": "path"}, **config
+            ),
         )
+
+    def ping(self) -> None:
+        """Raise an error if storage can't be reached. Gives up quickly."""
+        if self._ping_client is None:
+            self._ping_client = self._create_client(
+                connect_timeout=2, read_timeout=2, retries={"total_max_attempts": 1}
+            )
+        try:
+            self._ping_client.head_bucket(Bucket=self.bucket)
+        except ClientError as exc:
+            # A missing bucket is fine: the first upload creates it.
+            if exc.response["Error"]["Code"] not in ("404", "NoSuchBucket"):
+                raise
 
     def ensure_bucket(self) -> None:
         """Create the bucket if it doesn't exist. Only checks once."""

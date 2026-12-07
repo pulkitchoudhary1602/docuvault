@@ -3,6 +3,11 @@ import os
 # Must run before anything from app is imported. Environment variables win over .env.
 os.environ["SECRET_KEY"] = "test-secret-key-that-is-at-least-32-bytes"
 os.environ["ALGORITHM"] = "HS256"
+os.environ["APP_ENV"] = "development"
+os.environ["LOG_LEVEL"] = "INFO"
+os.environ["LOG_FORMAT"] = "console"
+os.environ["CORS_ORIGINS"] = "https://app.example.com, https://other.example.com"
+os.environ["SHUTDOWN_GRACE_SECONDS"] = "10"
 os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
 os.environ["S3_ACCESS_KEY"] = "test-user"
 os.environ["S3_SECRET_KEY"] = "test-password"
@@ -54,6 +59,9 @@ class FakeStorage:
 
     def download(self, key):
         return self.files[key]
+
+    def ping(self):
+        pass
 
     def delete(self, key):
         self.files.pop(key, None)

@@ -313,6 +313,97 @@ registrations are counted per IP address, so behind a reverse proxy, configure u
 | `AUTH_RATE_LIMIT` | 10 |
 | `WEBHOOK_RATE_LIMIT` (adding webhooks) | 10 |
 
+## Operations
+
+### Running in production
+
+```
+uvicorn app.main:app --host 0.0.0.0 --port 8001 --timeout-graceful-shutdown 10
+celery -A app.tasks.celery_app worker
+```
+
+With `APP_ENV=production`, the API and the worker refuse to start if:
+
+- `SECRET_KEY` has fewer than 32 characters or looks like a placeholder
+- `DEBUG` is true
+- `POSTGRES_PASSWORD` or `S3_SECRET_KEY` still starts with `changeme`
+
+### Logs
+
+Logs go to standard output. `LOG_FORMAT=console` is for reading them yourself, and
+`LOG_FORMAT=json` (one object per line) for log collection systems:
+
+```json
+{"request_id": "5f0c...", "user_id": "7c9e...", "method": "GET", "route": "/documents/{document_id}", "status_code": 200, "duration_ms": 12.3, "timestamp": "2026-01-31T12:00:00.000+00:00", "level": "INFO", "logger": "app.access", "message": "GET /documents/{document_id} 200"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `timestamp`, `level`, `logger`, `message` | Always there |
+| `request_id` | The same for everything one request caused, also in the worker |
+| `user_id` | The logged-in user |
+| `method`, `route`, `status_code`, `duration_ms` | In the access log (`app.access`): one line per request |
+| `exception` | The traceback of an error |
+
+**Finding out what went wrong.** Every response has an `X-Request-ID` header, and a 500 error
+also has it in the body. Search the logs for that id. You can send your own `X-Request-ID` (8
+to 64 letters, digits, `.`, `_` or `-`).
+
+`route` has the template instead of the real path, so that requests can be counted per
+endpoint. Passwords, tokens, secrets and the query strings of full URLs are replaced by
+`[REDACTED]`. For the worker, `LOG_LEVEL` applies instead of `--loglevel`.
+
+### Health checks
+
+| Endpoint | Question | If it fails |
+| --- | --- | --- |
+| `GET /health` (liveness) | Is the process running? | Restart it |
+| `GET /health/ready` (readiness) | Can it handle requests now? | Send it no requests until it can |
+
+Liveness doesn't check other services, because restarting the API wouldn't fix a broken
+database.
+
+| Readiness | Code | When |
+| --- | --- | --- |
+| `ok` | 200 | Everything is up |
+| `degraded` | 200 | Redis is down |
+| `unavailable` | 503 | Postgres or storage is down |
+| `shutting_down` | 503 | The API is stopping |
+
+Redis only makes it `degraded`, because most things work without it, although new uploads
+aren't processed. With a 503, a Redis failure would take the whole API offline.
+
+### Stopping
+
+**API.** On SIGTERM, uvicorn stops accepting connections, closes the WebSockets and lets
+running requests finish, for up to `--timeout-graceful-shutdown` seconds. Then the app's own
+cleanup runs, for up to `SHUTDOWN_GRACE_SECONDS`: it marks itself as shutting down, closes any
+WebSockets still open (code 1001), and closes the Redis and database connections. Because
+uvicorn goes first, WebSocket clients usually see its code, 1012. Clients should reconnect
+after either.
+
+**Worker.** On SIGTERM, it finishes the current task and takes no new ones. A task that is
+interrupted anyway goes back to the queue, because tasks are only removed when done.
+
+A task that runs longer than `CELERY_TASK_SOFT_TIME_LIMIT` is stopped: the document is marked
+as failed, or the webhook is retried. If that doesn't help, the process is killed at
+`CELERY_TASK_TIME_LIMIT`. These limits don't work on Windows or with `--pool=solo`.
+
+### Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `APP_ENV` | `development` | Or `production` |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
+| `LOG_FORMAT` | `console` | Or `json` |
+| `CORS_ORIGINS` | none | Websites that may call the API from a browser, separated by commas |
+| `DB_POOL_SIZE` | 5 | Database connections to keep open, per process |
+| `DB_MAX_OVERFLOW` | 10 | Extra connections when it's busy |
+| `DB_POOL_RECYCLE_SECONDS` | 1800 | Replace connections older than this |
+| `SHUTDOWN_GRACE_SECONDS` | 10 | Time limit for the app's cleanup |
+| `CELERY_TASK_SOFT_TIME_LIMIT` | 120 | Seconds until a task is stopped |
+| `CELERY_TASK_TIME_LIMIT` | 150 | Seconds until it's killed |
+
 ## Tests
 
 Run the tests with `pytest`. The search tests use a separate `docuvault_test` database, and

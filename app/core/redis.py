@@ -22,3 +22,9 @@ def get_redis() -> Redis:
         socket_timeout=1,
         retry=Retry(NoBackoff(), 0),
     )
+
+
+def close_redis() -> None:
+    if get_redis.cache_info().currsize:  # it was used
+        get_redis().close()
+        get_redis.cache_clear()

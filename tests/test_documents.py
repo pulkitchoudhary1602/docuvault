@@ -114,8 +114,7 @@ def test_upload_removes_file_if_database_insert_fails(
 
     monkeypatch.setattr(Session, "commit", failing_commit)
 
-    with pytest.raises(RuntimeError, match="database is down"):
-        upload(client, alice)
+    assert upload(client, alice).status_code == 500
     assert storage.upload_count == 1
     assert storage.files == {}
 

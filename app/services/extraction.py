@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from io import BytesIO
 from itertools import islice
 
+from celery.exceptions import SoftTimeLimitExceeded
 from docx import Document as open_docx
 from docx.table import Table
 from pypdf import PdfReader
@@ -49,6 +50,8 @@ def extract_pdf(data: bytes) -> list[str]:
     try:
         reader = PdfReader(BytesIO(data))
         encrypted = reader.is_encrypted
+    except SoftTimeLimitExceeded:
+        raise  # the file is fine, just slow
     except Exception as exc:
         raise ExtractionError("The PDF file is corrupt or unreadable") from exc
     if encrypted:
@@ -58,6 +61,8 @@ def extract_pdf(data: bytes) -> list[str]:
             clean_text(page.extract_text()).strip()
             for page in islice(reader.pages, settings.MAX_EXTRACTED_PAGES)
         ]
+    except SoftTimeLimitExceeded:
+        raise  # the file is fine, just slow
     except Exception as exc:
         raise ExtractionError("The PDF file is corrupt or unreadable") from exc
 
@@ -65,6 +70,8 @@ def extract_pdf(data: bytes) -> list[str]:
 def extract_docx(data: bytes) -> str:
     try:
         return "\n".join(iter_docx_text(open_docx(BytesIO(data))))
+    except SoftTimeLimitExceeded:
+        raise  # the file is fine, just slow
     except Exception as exc:  # python-docx also raises many different exceptions
         raise ExtractionError("The DOCX file is corrupt or unreadable") from exc
 

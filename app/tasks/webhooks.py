@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import or_, select
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
@@ -61,8 +62,8 @@ def deliver_webhook(self, delivery_id: str) -> None:
     """Try to send a delivery. If it fails, schedule the next attempt."""
     try:
         delay = attempt_delivery(uuid.UUID(delivery_id))
-    except DATABASE_ERRORS as exc:
-        logger.warning("Delivery %s: database error, will retry", delivery_id)
+    except (*DATABASE_ERRORS, SoftTimeLimitExceeded) as exc:
+        logger.warning("Delivery %s: %s, will retry", delivery_id, type(exc).__name__)
         raise self.retry(exc=exc, countdown=DATABASE_RETRY_SECONDS)
     if delay is not None:
         # Everything is saved already, so nothing is lost if this fails.
@@ -76,7 +77,10 @@ def attempt_delivery(delivery_id: uuid.UUID) -> float | None:
         logger.info("Delivery %s: nothing to do, skipping", delivery_id)
         return None
     # No database connection is in use during the request, which may be slow.
-    outcome = send(delivery_id, attempt)
+    try:
+        outcome = send(delivery_id, attempt)
+    except SoftTimeLimitExceeded:
+        outcome = Outcome(retry=True, error="The attempt took too long")
     return save_outcome(delivery_id, attempt, outcome)
 
 
@@ -165,6 +169,8 @@ def send(delivery_id: uuid.UUID, attempt: Attempt) -> Outcome:
             return outcome_of_status(response.status_code)
     except httpx.HTTPError as exc:  # network errors and timeouts
         return Outcome(retry=True, error=f"{type(exc).__name__}: {exc}")
+    except SoftTimeLimitExceeded:
+        raise
     except Exception as exc:
         logger.exception("Delivery %s: unexpected error", delivery_id)
         return Outcome(retry=True, error=f"Unexpected error: {type(exc).__name__}")

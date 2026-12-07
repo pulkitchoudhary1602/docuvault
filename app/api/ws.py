@@ -10,6 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 from starlette.websockets import WebSocketState
 
+from app.core.logging import set_user_id
 from app.core.security import InvalidAccessTokenError, decode_access_token
 from app.db.session import get_db
 from app.models import User
@@ -51,6 +52,7 @@ async def notifications(
         await close(websocket, UNAUTHORIZED, "Authentication failed")
         return
 
+    set_user_id(user_id)
     if not manager.add(user_id, websocket):
         await close(websocket, TOO_MANY_CONNECTIONS, "Too many connections")
         return

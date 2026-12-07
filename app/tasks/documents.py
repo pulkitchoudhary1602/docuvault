@@ -2,6 +2,7 @@ import logging
 import uuid
 
 from botocore.exceptions import BotoCoreError, ClientError
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import delete
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
@@ -42,6 +43,9 @@ def process_document(self, document_id: str) -> None:
     except ExtractionError as exc:
         logger.warning("Document %s: extraction failed: %s", document_id, exc)
         mark_failed(document_id, str(exc))
+    except SoftTimeLimitExceeded:
+        logger.warning("Document %s: took too long", document_id)
+        mark_failed(document_id, "Processing took too long")
     except TRANSIENT_ERRORS as exc:
         if self.request.retries >= self.max_retries:
             logger.exception("Document %s: giving up after retries", document_id)

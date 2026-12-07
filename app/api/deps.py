@@ -4,6 +4,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
+from app.core.logging import set_user_id
 from app.core.security import InvalidAccessTokenError, decode_access_token
 from app.db.session import get_db
 from app.models import User
@@ -29,6 +30,7 @@ def get_current_user(
     user = db.get(User, user_id)
     if user is None:
         raise credentials_error
+    set_user_id(user.id)
     return user
 
 

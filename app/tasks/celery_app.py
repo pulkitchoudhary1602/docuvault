@@ -1,6 +1,18 @@
 from celery import Celery
+from celery.signals import (
+    before_task_publish,
+    setup_logging,
+    task_postrun,
+    task_prerun,
+    worker_init,
+)
 
-from app.core.config import settings
+from app.core.config import (
+    InsecureSettingsError,
+    settings,
+    validate_production_settings,
+)
+from app.core.logging import configure_logging, get_request_id, start_log_context
 
 celery_app = Celery(
     "docuvault",
@@ -16,8 +28,46 @@ celery_app.conf.update(
     # Remove a task from the queue only when done, so a crash doesn't lose it.
     task_acks_late=True,
     worker_prefetch_multiplier=1,
+    # Soft: raises SoftTimeLimitExceeded inside the task. Hard: kills the process.
+    task_soft_time_limit=settings.CELERY_TASK_SOFT_TIME_LIMIT,
+    task_time_limit=settings.CELERY_TASK_TIME_LIMIT,
+    worker_hijack_root_logger=False,
     broker_connection_retry_on_startup=True,
     # If Redis is down, fail quickly instead of keeping the upload request waiting.
     broker_transport_options={"socket_connect_timeout": 2},
     task_publish_retry_policy={"max_retries": 1, "interval_start": 0.2},
 )
+
+
+@worker_init.connect
+def check_settings(**kwargs) -> None:
+    try:
+        validate_production_settings(settings)
+    except InsecureSettingsError as exc:
+        # Celery ignores other exceptions here.
+        raise SystemExit(str(exc)) from exc
+
+
+@setup_logging.connect  # this also stops Celery from setting up its own logging
+def set_up_logging(**kwargs) -> None:
+    configure_logging()
+
+
+# The request id travels with the task, so that the worker's log lines have it too.
+
+
+@before_task_publish.connect
+def send_request_id(headers: dict, **kwargs) -> None:
+    request_id = get_request_id()
+    if request_id:
+        headers["request_id"] = request_id
+
+
+@task_prerun.connect
+def receive_request_id(task, **kwargs) -> None:
+    start_log_context(getattr(task.request, "request_id", None))
+
+
+@task_postrun.connect
+def forget_request_id(**kwargs) -> None:
+    start_log_context(None)

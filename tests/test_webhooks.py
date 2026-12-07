@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from celery.exceptions import Retry
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
@@ -522,6 +522,28 @@ def test_database_error_is_retried(deliver, receiver, delivery_id, monkeypatch):
         raise OperationalError("select", {}, Exception("database is down"))
 
     monkeypatch.setattr(tasks, "SessionLocal", failing_session)
+
+    assert deliver(delivery_id) > tasks.CLAIM_SECONDS
+
+
+def test_time_limit_is_retried(deliver, receiver, load, delivery_id):
+    receiver.answer = SoftTimeLimitExceeded()
+
+    assert 30 <= deliver(delivery_id) <= 36
+
+    delivery = load(WebhookDelivery, delivery_id)
+    assert (delivery.status, delivery.attempt_count) == ("pending", 1)
+    assert delivery.last_error == "The attempt took too long"
+    assert delivery.next_attempt_at is not None
+
+
+def test_time_limit_outside_the_request_is_retried(
+    deliver, receiver, delivery_id, monkeypatch
+):
+    def slow_claim(delivery_id):
+        raise SoftTimeLimitExceeded
+
+    monkeypatch.setattr(tasks, "claim_delivery", slow_claim)
 
     assert deliver(delivery_id) > tasks.CLAIM_SECONDS
 

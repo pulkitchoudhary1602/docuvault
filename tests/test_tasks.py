@@ -1,6 +1,7 @@
 import uuid
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import func, select
 
 from app.core.config import settings
@@ -259,3 +260,17 @@ def test_event_bus_down(add_document, get_document, bus, monkeypatch, data, stat
     process_document(str(document_id))
 
     assert get_document(document_id).status == status
+
+
+def test_time_limit_marks_document_failed(
+    add_document, get_document, bus, monkeypatch, storage
+):
+    document_id = add_document(b"hello")
+    break_download(monkeypatch, storage, SoftTimeLimitExceeded())
+
+    process_document(str(document_id))
+
+    document = get_document(document_id)
+    assert document.status == "failed"
+    assert document.error_message == "Processing took too long"
+    assert len(bus.published) == 1

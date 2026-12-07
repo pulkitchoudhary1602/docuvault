@@ -1,23 +1,50 @@
+from typing import Annotated, Literal
 from urllib.parse import quote
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BeforeValidator, Field
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+def split_commas(value: object) -> object:
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    return value
+
+
+def to_upper(value: object) -> object:
+    return value.upper() if isinstance(value, str) else value
 
 
 class Settings(BaseSettings):
     """App settings. Real environment variables win over .env, which wins over these defaults."""
 
     # extra="ignore": don't fail if .env contains variables not listed below.
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # hide_input_in_errors: error messages would otherwise contain the secrets below.
+    model_config = SettingsConfigDict(
+        env_file=".env", extra="ignore", hide_input_in_errors=True
+    )
 
     APP_NAME: str = "DocuVault"
+    APP_ENV: Literal["development", "production"] = "development"
     DEBUG: bool = False
+    LOG_LEVEL: Annotated[
+        Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
+        BeforeValidator(to_upper),
+    ] = "INFO"
+    LOG_FORMAT: Literal["console", "json"] = "console"
+    # Websites that may call the API from a browser, separated by commas.
+    # NoDecode: otherwise pydantic would expect JSON.
+    CORS_ORIGINS: Annotated[list[str], NoDecode, BeforeValidator(split_commas)] = []
+    SHUTDOWN_GRACE_SECONDS: float = Field(default=10, gt=0)
 
     POSTGRES_USER: str = "docuvault"
     POSTGRES_PASSWORD: str = "changeme"
     POSTGRES_DB: str = "docuvault"
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5433
+    DB_POOL_SIZE: int = Field(default=5, gt=0)  # connections to keep open
+    DB_MAX_OVERFLOW: int = Field(default=10, ge=0)  # extra ones when it's busy
+    DB_POOL_RECYCLE_SECONDS: int = Field(default=1800, gt=0)  # replace older ones
 
     SECRET_KEY: str  # no default: the app refuses to start without it
     ALGORITHM: str = "HS256"
@@ -31,6 +58,8 @@ class Settings(BaseSettings):
     MAX_UPLOAD_MB: int = 20
 
     REDIS_URL: str = "redis://localhost:6380/0"
+    CELERY_TASK_SOFT_TIME_LIMIT: int = Field(default=120, gt=0)  # seconds
+    CELERY_TASK_TIME_LIMIT: int = Field(default=150, gt=0)
     MAX_EXTRACTED_PAGES: int = Field(default=2000, gt=0)
     TXT_PAGE_CHARS: int = Field(default=3000, gt=0)
 
@@ -65,6 +94,37 @@ class Settings(BaseSettings):
         return (
             f"postgresql+psycopg://{user}:{password}"
             f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        )
+
+
+class InsecureSettingsError(Exception):
+    """The settings are not safe for production."""
+
+
+PLACEHOLDERS = ("changeme", "change-me", "replace-me", "secret", "your-", "placeholder")
+
+
+def validate_production_settings(settings: Settings) -> None:
+    """In production, raise InsecureSettingsError if any setting is unsafe.
+
+    The message names the settings, but never contains their values.
+    """
+    if settings.APP_ENV != "production":
+        return
+    problems = []
+    if len(settings.SECRET_KEY) < 32:
+        problems.append("SECRET_KEY must have at least 32 characters")
+    elif any(word in settings.SECRET_KEY.lower() for word in PLACEHOLDERS):
+        problems.append("SECRET_KEY looks like a placeholder")
+    if settings.DEBUG:
+        problems.append("DEBUG must be false")
+    for name in ("POSTGRES_PASSWORD", "S3_SECRET_KEY"):
+        # startswith: .env.example also has "changeme-storage"
+        if getattr(settings, name).lower().startswith("changeme"):
+            problems.append(f"{name} must not be the default")
+    if problems:
+        raise InsecureSettingsError(
+            "Not safe for APP_ENV=production: " + "; ".join(problems)
         )
 
 
