@@ -1,6 +1,6 @@
-"""Periodic jobs that pick up work that got lost, for example when Redis was down.
+"""Periodic jobs. Most pick up work that got lost, for example when Redis was down.
 
-Each one claims rows in a short transaction, and only then acts on them. SKIP LOCKED makes
+Each of these claims rows in a short transaction, and only then acts on them. SKIP LOCKED makes
 a second sweeper pass over rows that are just being claimed, and once they are claimed
 they no longer match. So no two sweepers get the same row.
 """
@@ -13,12 +13,12 @@ from datetime import datetime, timedelta, timezone
 
 from celery.exceptions import SoftTimeLimitExceeded
 from kombu.exceptions import OperationalError as BrokerError
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.session import SessionLocal
-from app.models import Document, WebhookDelivery, WebhookEndpoint
+from app.models import AuditEvent, Document, WebhookDelivery, WebhookEndpoint
 from app.tasks.celery_app import celery_app
 from app.tasks.documents import mark_failed, process_document
 from app.tasks.webhooks import deliver_webhook
@@ -153,6 +153,46 @@ def claim_documents(db: Session) -> Claimed:
         else:
             claimed.fail.append(document.id)
     return claimed
+
+
+# --- Audit log ---
+
+MAX_AUDIT_BATCHES = 50  # per run, so that it ends before the next one
+
+
+@celery_app.task(name="sweep_audit_events", ignore_result=True)
+def sweep_audit_events() -> None:
+    """Delete audit events that are older than AUDIT_RETENTION_DAYS."""
+    if settings.AUDIT_RETENTION_DAYS == 0:
+        return
+    age = timedelta(days=settings.AUDIT_RETENTION_DAYS)
+    cutoff = datetime.now(timezone.utc) - age
+    total = 0
+    for _ in range(MAX_AUDIT_BATCHES):
+        with SessionLocal() as db:
+            count = delete_audit_events(db, cutoff)
+            db.commit()
+        total += count
+        if count < settings.SWEEPER_BATCH_SIZE:
+            break
+    if total:
+        logger.info("Audit sweeper: deleted %s", total)
+
+
+def delete_audit_events(db: Session, cutoff: datetime) -> int:
+    """Delete one batch. The caller commits.
+
+    There's nothing to do after the commit, so locking the rows is claim enough.
+    """
+    ids = db.scalars(
+        select(AuditEvent.id)
+        .where(AuditEvent.created_at < cutoff)
+        .order_by(AuditEvent.created_at)
+        .limit(settings.SWEEPER_BATCH_SIZE)
+        .with_for_update(skip_locked=True)
+    ).all()
+    db.execute(delete(AuditEvent).where(AuditEvent.id.in_(ids)))
+    return len(ids)
 
 
 def for_each(

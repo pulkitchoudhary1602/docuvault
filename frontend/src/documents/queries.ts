@@ -50,6 +50,29 @@ export function useDocuments(view: DocumentView, page: number) {
   })
 }
 
+const MAX_PER_REQUEST = 100 // the server's limit
+const MAX_DOCUMENTS = 1000
+
+/** All of the user's documents on one page, for choosing one. */
+export function useAllMyDocuments() {
+  return useQuery<DocumentPage>({
+    queryKey: [...keys.view('mine'), 'all'],
+    queryFn: async ({ signal }) => {
+      const load = (offset: number) =>
+        api.listDocuments({ limit: MAX_PER_REQUEST, offset }, signal)
+      const page = await load(0)
+      const items = [...page.items]
+      const total = Math.min(page.total, MAX_DOCUMENTS)
+      for (let offset = MAX_PER_REQUEST; offset < total; offset += MAX_PER_REQUEST) {
+        items.push(...(await load(offset)).items)
+      }
+      // One may be on two pages, if documents were added in between.
+      const unique = new Map(items.map((item) => [item.id, item]))
+      return { ...page, items: [...unique.values()] }
+    },
+  })
+}
+
 /** Returns a function that reloads "My documents", to call after an upload. */
 export function useRefreshMyDocuments() {
   const queryClient = useQueryClient()

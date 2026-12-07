@@ -8,10 +8,15 @@ from redis import Redis
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.audit_actions import Action
 from app.core.config import settings
-from app.models import Document
+from app.models import Document, User
+from app.services import audit
+from app.services.access import DocumentNotFoundError
 from app.services.cache import bump_document_audience
+from app.services.events import emit_to_all
 from app.services.extraction import DOCX, PDF, TXT
+from app.services.notifications import DOCUMENT_DELETED, DOCUMENT_RENAMED, EventBus
 from app.services.storage import StorageService
 from app.tasks.documents import process_document
 
@@ -64,7 +69,7 @@ def check_file_type(filename: str, content_type: str | None) -> str:
 def create_document(
     db: Session,
     storage: StorageService,
-    owner_id: uuid.UUID,
+    owner: User,
     fileobj: BinaryIO,
     filename: str,
     content_type: str | None,
@@ -78,12 +83,12 @@ def create_document(
         raise FileTooLargeError
 
     document_id = uuid.uuid4()
-    key = f"{owner_id}/{document_id}/{filename}"
+    key = f"{owner.id}/{document_id}/{filename}"
     storage.upload(fileobj, key, content_type)
 
     document = Document(
         id=document_id,
-        owner_id=owner_id,
+        owner_id=owner.id,
         filename=filename,
         content_type=content_type,
         size_bytes=size_bytes,
@@ -92,6 +97,7 @@ def create_document(
     )
     try:
         db.add(document)
+        audit.record(db, Action.DOCUMENT_UPLOADED, document, actor=owner)
         db.commit()
     except Exception:
         # Don't leave a file behind that no row points to.
@@ -111,6 +117,12 @@ def enqueue_processing(db: Session, document: Document) -> None:
         logger.exception("Document %s: could not queue processing", document.id)
         document.status = "failed"
         document.error_message = "could not queue processing"
+        audit.record(
+            db,
+            Action.DOCUMENT_FAILED,
+            document,
+            details={"reason": document.error_message},
+        )
         db.commit()
         db.refresh(document)
 
@@ -141,22 +153,68 @@ def new_display_name(new_name: str, old_name: str) -> str:
     return clean_filename(stem + PurePosixPath(old_name).suffix)
 
 
+def lock_document(db: Session, document: Document) -> None:
+    """Reload the document, and make others who want to change it wait until we commit.
+
+    Otherwise two requests at once could both, for example, record that they deleted it.
+    """
+    locked = db.scalar(
+        select(Document)
+        .where(Document.id == document.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if locked is None:
+        raise DocumentNotFoundError
+
+
 def rename_document(
-    db: Session, redis: Redis, document: Document, filename: str
+    db: Session,
+    redis: Redis,
+    bus: EventBus,
+    document: Document,
+    actor: User,
+    filename: str,
 ) -> None:
     """Change the filename users see. The stored file keeps its key."""
-    filename = new_display_name(filename, document.filename)
-    with bump_document_audience(db, redis, document):
+    lock_document(db, document)
+    old_name = document.filename
+    filename = new_display_name(filename, old_name)
+    if filename == old_name:
+        return
+    with bump_document_audience(db, redis, document) as audience:
         document.filename = filename
+        audit.record(
+            db,
+            Action.DOCUMENT_RENAMED,
+            document,
+            actor=actor,
+            details={"old_name": old_name, "new_name": filename},
+        )
         db.commit()
+    data = {
+        "document_id": str(document.id),
+        "filename": filename,
+        "old_filename": old_name,
+    }
+    emit_to_all(db, bus, audience, DOCUMENT_RENAMED, data)
     db.refresh(document)
 
 
 def delete_document(
-    db: Session, storage: StorageService, redis: Redis, document: Document
+    db: Session,
+    storage: StorageService,
+    redis: Redis,
+    bus: EventBus,
+    document: Document,
+    actor: User,
 ) -> None:
-    with bump_document_audience(db, redis, document):
+    lock_document(db, document)
+    data = {"document_id": str(document.id), "filename": document.filename}
+    with bump_document_audience(db, redis, document) as audience:
+        audit.record(db, Action.DOCUMENT_DELETED, document, actor=actor)
         # File first: if the row delete then fails, the request can be retried.
         storage.delete(document.storage_key)
         db.delete(document)
         db.commit()
+    emit_to_all(db, bus, audience, DOCUMENT_DELETED, data)

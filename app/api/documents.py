@@ -15,6 +15,7 @@ from redis import Redis
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.audit_actions import Action
 from app.core.config import settings
 from app.core.rate_limit import rate_limit
 from app.core.redis import get_redis
@@ -29,6 +30,7 @@ from app.schemas.document import (
     SharedDocumentRead,
 )
 from app.schemas.share import ShareCreate, ShareRead
+from app.services import audit
 from app.services import documents as document_service
 from app.services import shares as share_service
 from app.services.access import (
@@ -108,7 +110,7 @@ def upload_document(
         document = document_service.create_document(
             db,
             storage,
-            owner_id=user.id,
+            owner=user,
             fileobj=file.file,
             filename=file.filename or "",
             content_type=file.content_type,
@@ -163,11 +165,18 @@ def get_document(document_access: ForView):
 
 @router.patch("/{document_id}", response_model=DocumentRead)
 def rename_document(
-    data: DocumentUpdate, document_access: ForEdit, db: Db, redis: RedisClient
+    data: DocumentUpdate,
+    document_access: ForEdit,
+    user: CurrentUser,
+    db: Db,
+    redis: RedisClient,
+    bus: Bus,
 ):
     document, access = document_access
     try:
-        document_service.rename_document(db, redis, document, data.filename)
+        document_service.rename_document(db, redis, bus, document, user, data.filename)
+    except DocumentNotFoundError as exc:
+        raise document_not_found() from exc
     except document_service.InvalidFilenameError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid filename"
@@ -176,20 +185,32 @@ def rename_document(
 
 
 @router.get("/{document_id}/download", response_model=DownloadUrl)
-def download_document(document_access: ForView, storage: Storage):
+def download_document(
+    document_access: ForView, user: CurrentUser, db: Db, storage: Storage
+):
     document, _ = document_access
     url = storage.presigned_download_url(
         document.storage_key, document.filename, DOWNLOAD_URL_SECONDS
     )
+    audit.record(db, Action.DOCUMENT_DOWNLOADED, document, actor=user)
+    db.commit()
     return DownloadUrl(url=url, expires_in=DOWNLOAD_URL_SECONDS)
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_document(
-    document_access: ForOwner, db: Db, storage: Storage, redis: RedisClient
+    document_access: ForOwner,
+    user: CurrentUser,
+    db: Db,
+    storage: Storage,
+    redis: RedisClient,
+    bus: Bus,
 ):
     document, _ = document_access
-    document_service.delete_document(db, storage, redis, document)
+    try:
+        document_service.delete_document(db, storage, redis, bus, document, user)
+    except DocumentNotFoundError as exc:
+        raise document_not_found() from exc
 
 
 @router.post(
@@ -201,6 +222,7 @@ def delete_document(
 def share_document(
     data: ShareCreate,
     document_access: ForOwner,
+    user: CurrentUser,
     response: Response,
     db: Db,
     redis: RedisClient,
@@ -209,7 +231,7 @@ def share_document(
     document, _ = document_access
     try:
         share, created = share_service.share_document(
-            db, redis, bus, document, data.email, data.permission
+            db, redis, bus, document, user, data.email, data.permission
         )
     except share_service.UserNotFoundError as exc:
         raise HTTPException(
@@ -250,7 +272,7 @@ def remove_share(
     document, access = load_document(db, user, document_id, required)
     try:
         share_service.remove_share(
-            db, redis, bus, document, user_id, revoked_by_owner=access == "owner"
+            db, redis, bus, document, user, user_id, revoked_by_owner=access == "owner"
         )
     except share_service.ShareNotFoundError as exc:
         raise HTTPException(

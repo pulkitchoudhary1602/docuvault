@@ -12,10 +12,12 @@ from app.api.documents import (
     Storage,
     document_not_found,
 )
+from app.core.audit_actions import Action
 from app.core.rate_limit import FailureLimit, rate_limit
 from app.models import Document
 from app.schemas.document import DownloadUrl
 from app.schemas.link import LinkRead, PublicDocument
+from app.services import audit
 from app.services import links as link_service
 from app.services.access import DocumentNotFoundError
 
@@ -37,17 +39,17 @@ def get_link(document_access: ForOwner, db: Db):
 def enable_link(document_access: ForOwner, user: CurrentUser, db: Db):
     document, _ = document_access
     try:
-        token = link_service.enable_link(db, document.id, user.id)
+        token = link_service.enable_link(db, document, user)
     except DocumentNotFoundError as exc:
         raise document_not_found() from exc
     return LinkRead(enabled=True, token=token)
 
 
 @router.post("/regenerate", response_model=LinkRead)
-def regenerate_link(document_access: ForOwner, db: Db):
+def regenerate_link(document_access: ForOwner, user: CurrentUser, db: Db):
     document, _ = document_access
     try:
-        token = link_service.regenerate_link(db, document.id)
+        token = link_service.regenerate_link(db, document, user)
     except link_service.LinkNotEnabledError as exc:
         # Don't enable it: the owner may have just disabled it in another tab.
         raise HTTPException(
@@ -57,9 +59,9 @@ def regenerate_link(document_access: ForOwner, db: Db):
 
 
 @router.delete("", status_code=status.HTTP_204_NO_CONTENT)
-def disable_link(document_access: ForOwner, db: Db):
+def disable_link(document_access: ForOwner, user: CurrentUser, db: Db):
     document, _ = document_access
-    link_service.disable_link(db, document.id)
+    link_service.disable_link(db, document, user)
 
 
 # --- For everyone. RequestMiddleware adds "Cache-Control: no-store". ---
@@ -108,8 +110,11 @@ def get_public_document(document: LinkedDocument):
 
 
 @public_router.get("/download", response_model=DownloadUrl)
-def download_public_document(document: LinkedDocument, storage: Storage):
+def download_public_document(document: LinkedDocument, db: Db, storage: Storage):
     url = storage.presigned_download_url(
         document.storage_key, document.filename, DOWNLOAD_URL_SECONDS
     )
+    # Deliberately nothing about who it was.
+    audit.record(db, Action.LINK_DOWNLOADED, document)
+    db.commit()
     return DownloadUrl(url=url, expires_in=DOWNLOAD_URL_SECONDS)

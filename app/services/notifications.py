@@ -30,6 +30,8 @@ from app.core.redis import (
 logger = logging.getLogger(__name__)
 
 DOCUMENT_PROCESSED = "document.processed"
+DOCUMENT_RENAMED = "document.renamed"
+DOCUMENT_DELETED = "document.deleted"
 DOCUMENT_SHARED = "document.shared"
 DOCUMENT_SHARE_REVOKED = "document.share_revoked"
 

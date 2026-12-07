@@ -5,6 +5,7 @@ import { AuthProvider } from './auth/AuthContext'
 import ProtectedRoute from './auth/ProtectedRoute'
 import Layout from './components/Layout'
 import { ToastProvider } from './components/Toast'
+import ActivityPage from './pages/ActivityPage'
 import DocumentsPage from './pages/DocumentsPage'
 import LoginPage from './pages/LoginPage'
 import NotFoundPage from './pages/NotFoundPage'
@@ -37,6 +38,7 @@ export default function App() {
               <Route element={<ProtectedRoute />}>
                 <Route element={<Layout />}>
                   <Route path="/" element={<DocumentsPage />} />
+                  <Route path="/activity" element={<ActivityPage />} />
                   <Route path="/search" element={<SearchPage />} />
                 </Route>
               </Route>

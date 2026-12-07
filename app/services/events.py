@@ -1,5 +1,6 @@
 import logging
 import uuid
+from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -31,6 +32,18 @@ def emit_event(
     for delivery_id in delivery_ids:
         if not enqueue_delivery(delivery_id):
             break  # the rest would fail too, after a long wait each
+
+
+def emit_to_all(
+    db: Session,
+    bus: EventBus,
+    user_ids: Iterable[uuid.UUID],
+    type: str,
+    data: dict[str, Any],
+) -> None:
+    """Like emit_event, for several users."""
+    for user_id in user_ids:
+        emit_event(db, bus, user_id, type, data)
 
 
 def enqueue_delivery(delivery_id: uuid.UUID) -> bool:

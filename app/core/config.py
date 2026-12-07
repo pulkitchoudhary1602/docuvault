@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     SEARCH_RATE_LIMIT: int = Field(default=30, gt=0)
     AUTH_RATE_LIMIT: int = Field(default=10, gt=0)
     WEBHOOK_RATE_LIMIT: int = Field(default=10, gt=0)
+    ACTIVITY_RATE_LIMIT: int = Field(default=60, gt=0)
     PUBLIC_LINK_RATE_LIMIT: int = Field(default=60, gt=0)
     PUBLIC_LINK_FAILURE_LIMIT: int = Field(default=10, gt=0)  # wrong links
 
@@ -103,6 +104,8 @@ class Settings(BaseSettings):
     DOCUMENT_STUCK_SECONDS: int = Field(default=900, gt=0)
     DOCUMENT_MAX_REQUEUES: int = Field(default=3, ge=0)
     DOCUMENT_FAIL_AFTER_SECONDS: int = Field(default=3600, gt=0)
+    # 0 means forever
+    AUDIT_RETENTION_DAYS: int = Field(default=365, ge=0, le=36500)
 
     @property
     def DATABASE_URL(self) -> str:

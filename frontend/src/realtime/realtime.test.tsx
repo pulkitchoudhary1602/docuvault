@@ -278,7 +278,7 @@ describe('reconnecting', () => {
     FakeSocket.last.becomeLive()
     await wait(1)
 
-    expect(invalidated()).toEqual(['documents', 'shares', 'search'])
+    expect(invalidated()).toEqual(['documents', 'shares', 'search', 'activity'])
     expect(fetches()).toBe(before + 1)
   })
 
@@ -380,7 +380,7 @@ describe('events', () => {
     expect(screen.getByText('Ready')).toBeInTheDocument()
     expect(screen.getByText('7')).toBeInTheDocument()
     expect(screen.getByText('notes.txt is ready')).toBeInTheDocument()
-    expect(invalidated()).toEqual(['documents', 'shares', 'search'])
+    expect(invalidated()).toEqual(['documents', 'shares', 'search', 'activity'])
   })
 
   it('shows that a document failed', async () => {
@@ -403,7 +403,7 @@ describe('events', () => {
 
     expect(screen.getByText('ann@example.com shared notes.txt with you')).toBeInTheDocument()
     expect(screen.getByText('Can edit')).toBeInTheDocument()
-    expect(invalidated()).toEqual(['documents', 'shares', 'search'])
+    expect(invalidated()).toEqual(['documents', 'shares', 'search', 'activity'])
 
     FakeSocket.last.receive(shared) // now only the permission can have changed
     expect(screen.getByText('You can now edit notes.txt')).toBeInTheDocument()
@@ -413,6 +413,49 @@ describe('events', () => {
     FakeSocket.last.receive({ type: 'document.share_revoked', data: { document_id, filename } })
     await wait(1)
     expect(screen.getByText('Nothing shared with you yet')).toBeInTheDocument()
+  })
+
+  /** Makes the lists stay as they are, so that changes are only from events. */
+  function stopReloading() {
+    vi.mocked(documentsApi.listDocuments).mockReturnValue(new Promise(() => {}))
+    vi.mocked(documentsApi.listSharedWithMe).mockReturnValue(new Promise(() => {}))
+  }
+
+  it('finishes the processing of a document shared with me', async () => {
+    serverHas({ ...makeDocument('processing'), access: 'view' })
+    await startLive('shared')
+    expect(screen.getByText('Processing')).toBeInTheDocument()
+    stopReloading()
+    FakeSocket.last.receive(processed('ready'))
+    await wait(1)
+
+    expect(screen.queryByText('Processing')).toBeNull()
+    expect(screen.getByText('Ready')).toBeInTheDocument()
+  })
+
+  it.each(['mine', 'shared'] as const)('renames and removes documents (%s)', async (view) => {
+    const other = { ...makeDocument('ready'), id: 'other', filename: 'other.txt' }
+    serverHas(makeDocument('ready'), other)
+    const { invalidated } = await startLive(view)
+    stopReloading()
+
+    FakeSocket.last.receive({
+      type: 'document.renamed',
+      data: { document_id: 'doc', filename: 'plan.txt', old_filename: 'notes.txt' },
+    })
+    await wait(1)
+    expect(screen.getByRole('rowheader', { name: 'plan.txt' })).toBeInTheDocument()
+    expect(screen.queryByText('notes.txt')).toBeNull()
+    expect(invalidated()).toContain('activity')
+
+    FakeSocket.last.receive({
+      type: 'document.deleted',
+      data: { document_id: 'doc', filename: 'plan.txt' },
+    })
+    await wait(1)
+    expect(screen.queryByText('plan.txt')).toBeNull()
+    expect(screen.getByRole('rowheader', { name: 'other.txt' })).toBeInTheDocument()
+    expect(screen.getByText('1–1 of 1 document')).toBeInTheDocument()
   })
 
   it('ignores what it does not understand', async () => {
@@ -448,6 +491,8 @@ describe('events', () => {
     processed('exploded'),
     { ...shared, data: { ...shared.data, permission: 'owner' } },
     { ...shared, data: { ...shared.data, shared_by: null } },
+    { type: 'document.renamed', data: { document_id: 'doc' } },
+    { type: 'document.deleted', data: { filename: 'x' } },
   ])('rejects the unexpected shape %j', (message) => {
     expect(parseEvent(message)).toBeNull()
   })

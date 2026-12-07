@@ -107,15 +107,16 @@ def bump_search_version(redis: Redis, *user_ids: uuid.UUID) -> None:
 @contextmanager
 def bump_document_audience(
     db: Session, redis: Redis, document: Document
-) -> Iterator[None]:
+) -> Iterator[list[uuid.UUID]]:
     """Invalidate the cached searches of everyone who can see the document.
 
     Change and commit inside the `with` block. The users are looked up before it,
     because deleting a document also deletes its shares, and invalidated after it.
+    Gives the users' ids, to notify them with emit_to_all().
     """
     grantee_ids = db.scalars(
         select(DocumentShare.user_id).where(DocumentShare.document_id == document.id)
     )
     user_ids = [document.owner_id, *grantee_ids]
-    yield
+    yield user_ids
     bump_search_version(redis, *user_ids)

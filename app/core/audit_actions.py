@@ -1,0 +1,20 @@
+"""What the audit log records."""
+
+from enum import StrEnum
+
+
+class Action(StrEnum):
+    DOCUMENT_UPLOADED = "document.uploaded"
+    DOCUMENT_RENAMED = "document.renamed"
+    DOCUMENT_DELETED = "document.deleted"
+    DOCUMENT_DOWNLOADED = "document.downloaded"
+    DOCUMENT_PROCESSED = "document.processed"
+    DOCUMENT_FAILED = "document.failed"
+    SHARE_ADDED = "share.added"
+    SHARE_CHANGED = "share.changed"
+    SHARE_REMOVED = "share.removed"
+    SHARE_LEFT = "share.left"
+    LINK_ENABLED = "link.enabled"
+    LINK_REGENERATED = "link.regenerated"
+    LINK_DISABLED = "link.disabled"
+    LINK_DOWNLOADED = "link.downloaded"

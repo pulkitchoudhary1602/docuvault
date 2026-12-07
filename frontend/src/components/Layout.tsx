@@ -1,4 +1,4 @@
-import { Link, Outlet } from 'react-router-dom'
+import { Link, NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth'
 import UploadsProvider from '../documents/UploadsProvider'
 import ConnectionIndicator from '../realtime/ConnectionIndicator'
@@ -17,6 +17,16 @@ export default function Layout() {
               <Link to="/" className="text-xl font-bold tracking-tight">
                 DocuVault
               </Link>
+              <nav aria-label="Main">
+                <NavLink
+                  to="/activity"
+                  className={({ isActive }) =>
+                    `rounded px-1 font-semibold hover:underline ${isActive ? 'text-accent underline' : ''}`
+                  }
+                >
+                  Activity
+                </NavLink>
+              </nav>
               {/* On narrow screens, the search box gets its own line. */}
               <div className="order-last w-full md:order-none md:ml-4 md:w-96">
                 <SearchBox />

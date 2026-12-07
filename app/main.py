@@ -3,6 +3,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 
+from app.api.activity import router as activity_router
 from app.api.auth import router as auth_router
 from app.api.documents import router as documents_router
 from app.api.health import router as health_router
@@ -22,6 +23,7 @@ add_middleware(app)
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(documents_router)
+app.include_router(activity_router)
 app.include_router(links_router)
 app.include_router(public_links_router)
 app.include_router(search_router)

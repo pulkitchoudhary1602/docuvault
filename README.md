@@ -225,11 +225,72 @@ in caches or on other websites.
 
 **Trade-offs.**
 
-- Whoever gets the link can pass it on. There is no password or expiry date, and no way to see
-  who used it.
+- Whoever gets the link can pass it on. There is no password or expiry date. The
+  [audit log](#audit-log) shows when it was used, but not by whom.
 - There is one link per document, so you can't turn it off for one person only.
 - A download URL that was already handed out works for up to 5 more minutes.
 - People behind the same IP address share the limits, so one of them can lock out the others.
+
+## Audit log
+
+The audit log shows the owner what happened to their documents, newest first:
+
+| Request | What it shows |
+| --- | --- |
+| `GET /activity` | Everything. Filter with `document_id`, `action` (can be repeated), `since` and `until` |
+| `GET /documents/{id}/activity` | One document, also after it was deleted |
+
+Both have `limit` and `offset`. Times need a time zone, like `2026-01-31T12:00:00Z`. Events from
+`since` on and before `until` are included.
+
+```json
+{
+  "id": "0b0f5e0e-6f0c-4c1e-9a55-0d8f7d3c2b11",
+  "created_at": "2026-01-31T12:00:00.000000Z",
+  "action": "share.changed",
+  "document_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "filename": "report.pdf",
+  "actor_email": "alice@example.com",
+  "target_email": "bob@example.com",
+  "details": {"old_permission": "view", "new_permission": "edit"}
+}
+```
+
+| Action | `details` |
+| --- | --- |
+| `document.uploaded`, `document.deleted` | |
+| `document.renamed` | `old_name`, `new_name` |
+| `document.downloaded` (by a user) | |
+| `document.processed` | `page_count` |
+| `document.failed` | `reason` |
+| `share.added` | `permission` |
+| `share.changed` | `old_permission`, `new_permission` |
+| `share.removed` (by the owner), `share.left` | |
+| `link.enabled`, `link.regenerated`, `link.disabled` | |
+| `link.downloaded` (with a public link) | |
+
+`actor_email` is who did it. It's null for the system (`document.processed`, `document.failed`)
+and for `link.downloaded`.
+
+**What isn't recorded.** For public links: the token, the IP address and the browser, because
+the owner has no right to know who visitors are. Also not recorded: looking at a document's
+details, searching, and requests that were refused. A download is recorded when its URL is handed out;
+whether the URL is used, and how often, is unknown.
+
+**All or nothing.** An event is saved in the same database transaction as the change. So there
+is never a change without its event, or an event for something that didn't happen. Pressing
+the same button twice only counts once: enabling a link that is enabled records nothing.
+
+**It can't be changed.** There are no requests to edit or delete events. Emails and filenames
+are copies from the time of the event, and there is no foreign key to the document, so the
+history stays after the document is renamed or deleted. (Someone with access to the database
+could still change it.)
+
+**Who can read it.** Only the owner. Everyone else gets a 404, even those who may edit the
+document.
+
+**For how long.** A [sweeper](#sweepers) deletes events after `AUDIT_RETENTION_DAYS` (365). 0
+keeps them forever. Once all events of a deleted document are gone, its activity is a 404 too.
 
 ## Real-time notifications
 
@@ -245,9 +306,14 @@ browser's connection itself.
 
 | Event | Sent to | When | `data` |
 | --- | --- | --- | --- |
-| `document.processed` | Owner | Processing ends (ready or failed) | `document_id`, `filename`, `status`, `page_count`, `error_message` |
+| `document.processed` | Everyone with access | Processing ends (ready or failed) | `document_id`, `filename`, `status`, `page_count`, `error_message` |
+| `document.renamed` | Everyone with access | Renamed | `document_id`, `filename` (the new one), `old_filename` |
+| `document.deleted` | Everyone who had access | Deleted | `document_id`, `filename` |
 | `document.shared` | Grantee | Shared, or permission changed | `document_id`, `filename`, `permission`, `shared_by` |
 | `document.share_revoked` | Grantee | The owner removes the share | `document_id`, `filename` |
+
+"Everyone with access" is the owner and the users it's shared with, including the one who did
+it. People who only have a [link](#link-sharing) aren't among them.
 
 ```json
 {
@@ -268,6 +334,7 @@ The other events look the same, with different `data`:
 
 ```json
 {"document_id": "...", "filename": "report.pdf", "permission": "view", "shared_by": "alice@example.com"}
+{"document_id": "...", "filename": "new.pdf", "old_filename": "old.pdf"}
 {"document_id": "...", "filename": "report.pdf"}
 ```
 
@@ -315,7 +382,8 @@ The secret is only shown when you add the webhook or rotate the secret.
 ### What you receive
 
 The events are `document.processed`, `document.shared` and `document.share_revoked`, in the
-same format as [real-time notifications](#real-time-notifications):
+same format as [real-time notifications](#real-time-notifications). (`document.renamed` and
+`document.deleted` are only sent as notifications.)
 
 ```json
 {
@@ -455,6 +523,7 @@ registrations and public links are counted per IP address, so behind a reverse p
 | `SEARCH_RATE_LIMIT` | 30 |
 | `AUTH_RATE_LIMIT` | 10 |
 | `WEBHOOK_RATE_LIMIT` (adding webhooks) | 10 |
+| `ACTIVITY_RATE_LIMIT` (audit log) | 60 |
 | `PUBLIC_LINK_RATE_LIMIT` | 60 |
 | `PUBLIC_LINK_FAILURE_LIMIT` (wrong links) | 10 |
 
@@ -617,6 +686,9 @@ should have happened, so two jobs look for lost work there:
 Normally the worker doesn't send a delivery before its `next_attempt_at`. So the sweeper gives
 the lease to the task, and the worker makes an exception if it matches. A lost task that turns
 up after all doesn't have the lease, so the delivery isn't sent twice.
+
+A third job, `sweep_audit_events`, deletes old events from the [audit log](#audit-log). It needs
+no lease: the rows stay locked until they are gone.
 
 ### Settings for reliability
 

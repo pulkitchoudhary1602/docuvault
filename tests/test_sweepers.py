@@ -19,6 +19,7 @@ from app.tasks.documents import process_document
 from app.tasks.sweepers import (
     claim_deliveries,
     claim_documents,
+    sweep_audit_events,
     sweep_stuck_documents,
     sweep_webhook_deliveries,
 )
@@ -410,8 +411,8 @@ def test_document_times_out(
         "failed", "processing timed out",
     )
     assert document_queue.calls == []
-    [(user_id, event)] = bus.published
-    assert user_id == owner_id
+    assert [user_id for user_id, _ in bus.published] == [owner_id, grantee_id]
+    event = bus.published[0][1]
     assert event["type"] == "document.processed"
     assert event["data"]["status"] == "failed"
     assert event["data"]["error_message"] == "processing timed out"
@@ -479,7 +480,9 @@ def test_beat_schedule():
     assert "app.tasks.sweepers" in celery_app.conf.include
     entries = celery_app.conf.beat_schedule.values()
     assert {entry["task"] for entry in entries} == {
-        sweep_webhook_deliveries.name, sweep_stuck_documents.name,
+        sweep_webhook_deliveries.name,
+        sweep_stuck_documents.name,
+        sweep_audit_events.name,
     }
     for entry in entries:
         assert entry["schedule"] == settings.SWEEPER_INTERVAL_SECONDS

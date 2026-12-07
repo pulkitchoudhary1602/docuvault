@@ -8,11 +8,13 @@ from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session
 
+from app.core.audit_actions import Action
 from app.core.redis import get_redis
 from app.db.session import SessionLocal
 from app.models import Document, DocumentPage
+from app.services import audit
 from app.services.cache import bump_document_audience
-from app.services.events import emit_event
+from app.services.events import emit_to_all
 from app.services.extraction import ExtractionError, extract_pages
 from app.services.notifications import DOCUMENT_PROCESSED, get_event_bus
 from app.services.storage import get_storage
@@ -114,8 +116,7 @@ def mark_failed(document_id: str, message: str) -> None:
 
 
 def commit_final_status(db: Session, document: Document) -> None:
-    """Commit, then invalidate cached searches and notify the owner."""
-    owner_id = document.owner_id
+    """Commit, then invalidate cached searches and notify everyone who has access."""
     data = {
         "document_id": str(document.id),
         "filename": document.filename,
@@ -123,6 +124,20 @@ def commit_final_status(db: Session, document: Document) -> None:
         "page_count": document.page_count,
         "error_message": document.error_message,
     }
-    with bump_document_audience(db, get_redis(), document):
+    with bump_document_audience(db, get_redis(), document) as audience:
+        if document.status == "ready":
+            audit.record(
+                db,
+                Action.DOCUMENT_PROCESSED,
+                document,
+                details={"page_count": document.page_count},
+            )
+        else:
+            audit.record(
+                db,
+                Action.DOCUMENT_FAILED,
+                document,
+                details={"reason": document.error_message},
+            )
         db.commit()
-    emit_event(db, get_event_bus(), owner_id, DOCUMENT_PROCESSED, data)
+    emit_to_all(db, get_event_bus(), audience, DOCUMENT_PROCESSED, data)

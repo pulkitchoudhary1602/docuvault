@@ -5,7 +5,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, contains_eager, joinedload
 
-from app.models import Document, DocumentShare
+from app.core.audit_actions import Action
+from app.models import Document, DocumentShare, User
+from app.services import audit
 from app.services.access import DocumentNotFoundError
 from app.services.auth import get_user_by_email
 from app.services.cache import bump_search_version
@@ -32,10 +34,34 @@ class ShareNotFoundError(Exception):
 def find_share(
     db: Session, document_id: uuid.UUID, user_id: uuid.UUID
 ) -> DocumentShare | None:
+    """Also locks the share, so that two requests can't both record the same change."""
     return db.scalar(
-        select(DocumentShare).where(
-            DocumentShare.document_id == document_id, DocumentShare.user_id == user_id
-        )
+        select(DocumentShare)
+        .where(DocumentShare.document_id == document_id, DocumentShare.user_id == user_id)
+        .with_for_update()
+    )
+
+
+def set_permission(
+    db: Session,
+    document: Document,
+    actor: User,
+    share: DocumentShare,
+    email: str,
+    permission: str,
+) -> None:
+    """Change an existing share, and record it. Doesn't commit."""
+    old_permission = share.permission
+    if old_permission == permission:
+        return
+    share.permission = permission
+    audit.record(
+        db,
+        Action.SHARE_CHANGED,
+        document,
+        actor=actor,
+        target_email=email,
+        details={"old_permission": old_permission, "new_permission": permission},
     )
 
 
@@ -44,6 +70,7 @@ def share_document(
     redis: Redis,
     bus: EventBus,
     document: Document,
+    actor: User,
     email: str,
     permission: str,
 ) -> tuple[DocumentShare, bool]:
@@ -53,7 +80,7 @@ def share_document(
         raise UserNotFoundError
     if grantee.id == document.owner_id:
         raise ShareWithSelfError
-    document_id, grantee_id = document.id, grantee.id
+    document_id, grantee_id, email = document.id, grantee.id, grantee.email
     event_data = {
         "document_id": str(document_id),
         "filename": document.filename,
@@ -64,9 +91,20 @@ def share_document(
     share = find_share(db, document_id, grantee_id)
     created = share is None
     if share is None:
-        share = DocumentShare(document_id=document_id, user_id=grantee_id)
+        share = DocumentShare(
+            document_id=document_id, user_id=grantee_id, permission=permission
+        )
         db.add(share)
-    share.permission = permission
+        audit.record(
+            db,
+            Action.SHARE_ADDED,
+            document,
+            actor=actor,
+            target_email=email,
+            details={"permission": permission},
+        )
+    else:
+        set_permission(db, document, actor, share, email, permission)
     try:
         db.commit()
     except IntegrityError as exc:
@@ -76,7 +114,7 @@ def share_document(
         if share is None:
             raise DocumentNotFoundError from exc
         created = False
-        share.permission = permission
+        set_permission(db, document, actor, share, email, permission)
         db.commit()
     db.refresh(share)
     bump_search_version(redis, grantee_id)
@@ -100,6 +138,7 @@ def remove_share(
     redis: Redis,
     bus: EventBus,
     document: Document,
+    actor: User,
     user_id: uuid.UUID,
     *,
     revoked_by_owner: bool,
@@ -108,6 +147,13 @@ def remove_share(
     if share is None:
         raise ShareNotFoundError
     event_data = {"document_id": str(document.id), "filename": document.filename}
+    audit.record(
+        db,
+        Action.SHARE_REMOVED if revoked_by_owner else Action.SHARE_LEFT,
+        document,
+        actor=actor,
+        target_email=share.user.email,
+    )
     db.delete(share)
     db.commit()
     bump_search_version(redis, user_id)

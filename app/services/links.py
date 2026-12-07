@@ -15,8 +15,10 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.audit_actions import Action
 from app.core.config import settings
-from app.models import Document, DocumentLink
+from app.models import Document, DocumentLink, User
+from app.services import audit
 from app.services.access import DocumentNotFoundError
 
 LINK_ID_BYTES = 16
@@ -63,13 +65,15 @@ def get_token(db: Session, document_id: uuid.UUID) -> str | None:
     return make_token(link_id) if link_id else None
 
 
-def enable_link(db: Session, document_id: uuid.UUID, user_id: uuid.UUID) -> str:
+def enable_link(db: Session, document: Document, actor: User) -> str:
     """Create a link if there is none, and return its token."""
+    document_id = document.id
     token = get_token(db, document_id)
     if token:
         return token
     link_id = secrets.token_urlsafe(LINK_ID_BYTES)
-    db.add(DocumentLink(document_id=document_id, link_id=link_id, created_by=user_id))
+    db.add(DocumentLink(document_id=document_id, link_id=link_id, created_by=actor.id))
+    audit.record(db, Action.LINK_ENABLED, document, actor=actor)
     try:
         db.commit()
     except IntegrityError as exc:
@@ -82,20 +86,25 @@ def enable_link(db: Session, document_id: uuid.UUID, user_id: uuid.UUID) -> str:
     return make_token(link_id)
 
 
-def regenerate_link(db: Session, document_id: uuid.UUID) -> str:
+def regenerate_link(db: Session, document: Document, actor: User) -> str:
     """Replace the link, so that the old one stops working, and return the new token."""
     link_id = secrets.token_urlsafe(LINK_ID_BYTES)
     result = db.execute(
         update(DocumentLink)
-        .where(DocumentLink.document_id == document_id)
+        .where(DocumentLink.document_id == document.id)
         .values(link_id=link_id)
     )
-    db.commit()
     if result.rowcount == 0:
         raise LinkNotEnabledError
+    audit.record(db, Action.LINK_REGENERATED, document, actor=actor)
+    db.commit()
     return make_token(link_id)
 
 
-def disable_link(db: Session, document_id: uuid.UUID) -> None:
-    db.execute(delete(DocumentLink).where(DocumentLink.document_id == document_id))
+def disable_link(db: Session, document: Document, actor: User) -> None:
+    result = db.execute(
+        delete(DocumentLink).where(DocumentLink.document_id == document.id)
+    )
+    if result.rowcount > 0:
+        audit.record(db, Action.LINK_DISABLED, document, actor=actor)
     db.commit()

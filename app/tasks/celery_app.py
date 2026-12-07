@@ -44,7 +44,11 @@ celery_app.conf.update(
             # If no worker is running, don't let these pile up in the queue.
             "options": {"expires": settings.SWEEPER_INTERVAL_SECONDS},
         }
-        for name in ("sweep_webhook_deliveries", "sweep_stuck_documents")
+        for name in (
+            "sweep_webhook_deliveries",
+            "sweep_stuck_documents",
+            "sweep_audit_events",
+        )
     },
 )
 

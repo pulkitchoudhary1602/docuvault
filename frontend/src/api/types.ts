@@ -107,3 +107,17 @@ export interface PublicDocument {
   size_bytes: number
   created_at: string
 }
+
+/** Something that happened to one of the user's documents. */
+export interface ActivityEvent {
+  id: string
+  created_at: string
+  action: string
+  document_id: string
+  /** The document's name at the time. */
+  filename: string
+  /** Null if the system did it, or someone with a link. */
+  actor_email: string | null
+  target_email: string | null
+  details: Record<string, unknown>
+}

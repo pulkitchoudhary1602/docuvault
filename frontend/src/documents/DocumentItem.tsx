@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
+import ActivityDialog from '../activity/ActivityDialog'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { fileTypeName } from '../lib/files'
 import { formatBytes, formatFullDate, formatRelativeTime } from '../lib/format'
@@ -85,6 +86,7 @@ function useNameAndActions(document: ListedDocument): { name: ReactNode; actions
   const [renaming, setRenaming] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [sharing, setSharing] = useState(false)
+  const [showingActivity, setShowingActivity] = useState(false)
   const [confirmingLeave, setConfirmingLeave] = useState(false)
   const renameButton = useRef<HTMLButtonElement>(null)
   const download = useDownloadDocument()
@@ -112,7 +114,7 @@ function useNameAndActions(document: ListedDocument): { name: ReactNode; actions
   )
 
   const actions = (
-    <div className="flex gap-2 max-lg:flex-wrap">
+    <div className="flex flex-wrap gap-x-2 gap-y-1">
       <button
         type="button"
         className="button-link"
@@ -147,6 +149,16 @@ function useNameAndActions(document: ListedDocument): { name: ReactNode; actions
         <button
           type="button"
           className="button-link"
+          aria-label={`Activity of ${filename}`}
+          onClick={() => setShowingActivity(true)}
+        >
+          Activity
+        </button>
+      )}
+      {access === 'owner' && (
+        <button
+          type="button"
+          className="button-link"
           aria-label={`Delete ${filename}`}
           onClick={() => setConfirmingDelete(true)}
         >
@@ -164,6 +176,9 @@ function useNameAndActions(document: ListedDocument): { name: ReactNode; actions
         </button>
       )}
       {sharing && <ShareDialog document={document} onClose={() => setSharing(false)} />}
+      {showingActivity && (
+        <ActivityDialog document={document} onClose={() => setShowingActivity(false)} />
+      )}
       {confirmingLeave && (
         <ConfirmDialog
           title={`Leave ${filename}?`}

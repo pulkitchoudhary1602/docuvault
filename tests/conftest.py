@@ -24,6 +24,7 @@ os.environ["UPLOAD_RATE_LIMIT"] = "10"
 os.environ["SEARCH_RATE_LIMIT"] = "30"
 os.environ["AUTH_RATE_LIMIT"] = "10"
 os.environ["WEBHOOK_RATE_LIMIT"] = "10"
+os.environ["ACTIVITY_RATE_LIMIT"] = "60"
 os.environ["PUBLIC_LINK_RATE_LIMIT"] = "60"
 os.environ["PUBLIC_LINK_FAILURE_LIMIT"] = "10"
 os.environ["WEBHOOK_TIMEOUT_SECONDS"] = "5"
@@ -39,6 +40,7 @@ os.environ["WEBHOOK_LEASE_SECONDS"] = "300"
 os.environ["DOCUMENT_STUCK_SECONDS"] = "900"
 os.environ["DOCUMENT_MAX_REQUEUES"] = "3"
 os.environ["DOCUMENT_FAIL_AFTER_SECONDS"] = "3600"
+os.environ["AUDIT_RETENTION_DAYS"] = "365"
 
 from pathlib import Path
 
