@@ -4,6 +4,7 @@ import type { DocumentRead, Page } from '../api/types'
 import { useToast } from '../components/useToast'
 import { errorText } from '../lib/errors'
 import { openInNewTab } from '../lib/openInNewTab'
+import { useConnectionState } from '../realtime/useConnectionState'
 
 export const PAGE_SIZE = 10
 const POLL_INTERVAL_MS = 3000
@@ -12,7 +13,7 @@ export type DocumentView = 'mine' | 'shared'
 
 /** A document in either view. Only shared ones have an owner_email. */
 export type ListedDocument = DocumentRead & { owner_email?: string }
-type DocumentPage = Page<ListedDocument>
+export type DocumentPage = Page<ListedDocument>
 
 const keys = {
   all: ['documents'] as const,
@@ -26,7 +27,7 @@ interface PolledQuery {
 
 /**
  * Refetches a list while any document in it is processing. Returns the query's
- * refetchInterval. WebSocket notifications can replace this later.
+ * refetchInterval. Only needed when there is no live connection to tell us about changes.
  */
 export function useDocumentsPolling() {
   return (query: PolledQuery) =>
@@ -36,7 +37,8 @@ export function useDocumentsPolling() {
 }
 
 export function useDocuments(view: DocumentView, page: number) {
-  const refetchInterval = useDocumentsPolling()
+  const isLive = useConnectionState() === 'live'
+  const poll = useDocumentsPolling()
   return useQuery<DocumentPage>({
     queryKey: keys.page(view, page),
     queryFn: ({ signal }) => {
@@ -44,7 +46,7 @@ export function useDocuments(view: DocumentView, page: number) {
       return list({ limit: PAGE_SIZE, offset: page * PAGE_SIZE }, signal)
     },
     placeholderData: keepPreviousData, // show the old page until the new one is here
-    refetchInterval,
+    refetchInterval: isLive ? false : poll,
   })
 }
 
