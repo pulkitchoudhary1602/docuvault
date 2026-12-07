@@ -16,6 +16,7 @@ from kombu.exceptions import OperationalError as BrokerError
 from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import Session
 
+from app.core import metrics
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models import AuditEvent, Document, WebhookDelivery, WebhookEndpoint
@@ -53,6 +54,7 @@ def sweep_webhook_deliveries() -> None:
         claimed.queue,
         lambda id: deliver_webhook.delay(str(id), lease.isoformat()),
     )
+    metrics.inc(metrics.SWEEPER_REQUEUES, queued, sweeper="webhook_deliveries")
     logger.info(
         "Webhook sweeper: claimed %s, queued %s, failed %s",
         len(claimed.queue) + len(claimed.fail), queued, len(claimed.fail),
@@ -119,6 +121,7 @@ def sweep_stuck_documents() -> None:
     queued = for_each(
         "Document", claimed.queue, lambda id: process_document.delay(str(id))
     )
+    metrics.inc(metrics.SWEEPER_REQUEUES, queued, sweeper="stuck_documents")
     logger.info(
         "Document sweeper: claimed %s, queued %s, failed %s",
         len(claimed.queue) + len(claimed.fail), queued, failed,

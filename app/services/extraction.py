@@ -23,6 +23,10 @@ DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 class ExtractionError(Exception):
     """The file can't be read. Permanent, so retrying won't help."""
 
+    def __init__(self, message: str, method: Literal["text", "ocr"] = "text") -> None:
+        super().__init__(message)
+        self.method = method  # what was tried last
+
 
 @dataclass
 class Page:
@@ -59,10 +63,11 @@ def extract(data: bytes, content_type: str) -> Extraction:
         raise ExtractionError("Unsupported file type")
 
     extraction = Extraction([Page(text) for text in texts])
-    if content_type == PDF and settings.OCR_ENABLED:
+    use_ocr = content_type == PDF and settings.OCR_ENABLED
+    if use_ocr:
         add_ocr(extraction, data)
     if not any(page.text for page in extraction.pages):
-        raise ExtractionError("No text found in the file")
+        raise ExtractionError("No text found in the file", "ocr" if use_ocr else "text")
     return extraction
 
 
@@ -84,7 +89,7 @@ def add_ocr(extraction: Extraction, data: bytes) -> None:
     try:
         texts = ocr.read_pages(data, numbers[: settings.OCR_MAX_PAGES])
     except ocr.OcrError as exc:
-        raise ExtractionError(str(exc)) from exc
+        raise ExtractionError(str(exc), "ocr") from exc
     for number, text in texts.items():
         text = clean_text(text).strip()
         if text:  # otherwise keep the little text that the page has

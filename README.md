@@ -609,6 +609,7 @@ With `APP_ENV=production`, the API, the worker and beat refuse to start if:
 - `SECRET_KEY` has fewer than 32 characters or looks like a placeholder
 - `DEBUG` is true
 - `POSTGRES_PASSWORD` or `S3_SECRET_KEY` still starts with `changeme`
+- `METRICS_ENABLED` is true but `METRICS_TOKEN` is not set
 
 ### Logs
 
@@ -772,6 +773,147 @@ no lease: the rows stay locked until they are gone.
 | `DOCUMENT_STUCK_SECONDS` | 900 | Time without change after which a document is stuck |
 | `DOCUMENT_MAX_REQUEUES` | 3 | How often to try a stuck document again |
 | `DOCUMENT_FAIL_AFTER_SECONDS` | 3600 | Age from which a stuck document isn't tried again |
+
+## Observability
+
+The API and the worker measure what they do. [Prometheus](https://prometheus.io) collects the
+numbers every 10 seconds, and [Grafana](https://grafana.com) shows them in a dashboard.
+
+### Running it
+
+Set `GRAFANA_ADMIN_PASSWORD` in `.env`, start the API and the worker, and then:
+
+```powershell
+docker compose -f docker-compose.observability.yml up -d
+```
+
+| Service | Address |
+| --- | --- |
+| Grafana (log in as `admin`) | http://localhost:3001 |
+| Prometheus | http://localhost:9090 |
+| Metrics of the API | http://localhost:8001/metrics |
+| Metrics of the worker | http://localhost:9101/metrics |
+
+In Grafana, open Dashboards > **DocuVault Overview**. The route filter at the top applies to the
+HTTP panels. If a panel stays empty, look at http://localhost:9090/targets: both targets should
+be up.
+
+Prometheus runs in a container and reaches the API and the worker as `host.docker.internal`. With
+Docker Desktop that just works. On Linux, programs that listen on 127.0.0.1 can't be reached from
+a container, so start uvicorn with `--host 0.0.0.0` and set `METRICS_WORKER_HOST=0.0.0.0`, and
+use a firewall to block both ports from outside.
+
+### Settings for metrics
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `METRICS_ENABLED` | true | If false, nothing is measured and `/metrics` returns 404 |
+| `METRICS_TOKEN` | none | If set, `/metrics` requires it. Must be set in production |
+| `METRICS_WORKER_HOST` | 127.0.0.1 | Address where the worker shows its metrics |
+| `METRICS_WORKER_PORT` | 9101 | Port of the same |
+| `GRAFANA_ADMIN_PASSWORD` | none | Only used when Grafana starts for the first time |
+
+**Authentication.** With `METRICS_TOKEN`, a request to `/metrics` needs the header
+`Authorization: Bearer <token>`. For Prometheus, write the token into the file
+`observability/metrics_token` (git ignores it) and uncomment the lines about it in
+`observability/prometheus.yml` and `docker-compose.observability.yml`.
+
+**The worker** is a separate process with its own numbers, so it has its own endpoint. That one
+has no token. Don't make its port reachable from the internet.
+
+### Metrics
+
+All metrics exist in both processes, but the API only changes those marked A, and the worker
+those marked W. The others stay at 0, or absent.
+
+| Metric | Labels | | Meaning |
+| --- | --- | --- | --- |
+| **HTTP** | | | |
+| `http_requests_total` | `method`, `route`, `status` | A | Finished requests |
+| `http_request_duration_seconds` | `method`, `route` | A | Time until the response was sent |
+| `http_requests_in_progress` | | A | Requests being handled |
+| **Search** | | | |
+| `search_requests_total` | `scope`, `cache` | A | Searches. `cache` is `hit`, `miss` or `bypass` (Redis is down) |
+| `search_db_duration_seconds` | `scope` | A | Time of searching in the database, so without hits |
+| **Resilience** | | | |
+| `rate_limit_rejections_total` | `limiter` | A | Requests answered with 429 |
+| `circuit_breaker_state` | `breaker` | A W | 0 closed, 1 half open, 2 open |
+| `circuit_breaker_transitions_total` | `breaker`, `to` | A W | Changes of the state |
+| `redis_errors_total` | `operation` | A W | Failed Redis commands, without rejected ones |
+| **Documents** | | | |
+| `documents_processed_total` | `outcome`, `method` | W | `outcome` is `ready` or `failed`; `method` is `text`, `ocr` or `mixed`, or `unknown` if it failed for a reason outside the file |
+| `document_processing_duration_seconds` | `method` | W | Without the time in the queue |
+| `document_task_retries_total` | | W | Processing tried again after an error |
+| `ocr_pages_total` | | W | Pages read with OCR |
+| `ocr_page_duration_seconds` | | W | Time of Tesseract for one page |
+| `sweeper_requeues_total` | `sweeper` | W | Lost work queued again |
+| `celery_queue_length` | | A | Tasks waiting for a worker, without those waiting for a retry |
+| `documents_in_status` | `status` | A | Documents in the database |
+| **WebSockets and webhooks** | | | |
+| `websocket_connections` | | A | Open now, after login |
+| `websocket_closes_total` | `code` | A | Closed WebSockets. Unusual codes count as `other` |
+| `webhook_deliveries_total` | `outcome` | W | Attempts: `success`, `retry` (another follows) or `failed` |
+| `webhook_delivery_duration_seconds` | | W | Time of one attempt |
+| **Links and audit log** | | | |
+| `public_link_requests_total` | `result` | A | `ok`, `not_found` or `rate_limited` |
+| `audit_events_total` | `action` | A W | Events added to the audit log |
+
+### Cardinality policy
+
+Prometheus stores a separate time series for every combination of label values. So a label may
+only have **a small, fixed set of values**. Never use:
+
+- user ids, emails or IP addresses
+- document ids or filenames
+- tokens of any kind
+- raw URL paths
+
+This is about memory, but also about privacy: everyone who can see the metrics would see these.
+A public link, for example, has its secret token in the path. That's why `route` is the template
+(`/public/links/{token}`), and `unmatched` if no route fits. The same goes for everything else
+that a client can choose: unknown HTTP methods and WebSocket close codes become `other`.
+
+To find out about a single request or document, use the [logs](#logs) or the
+[audit log](#audit-log).
+
+### Useful queries
+
+Try them at http://localhost:9090.
+
+```promql
+# Cache hit ratio of the search
+sum(rate(search_requests_total{cache="hit"}[5m])) / sum(rate(search_requests_total[5m]))
+
+# Database time saved by the cache, in seconds per second
+sum(rate(search_requests_total{cache="hit"}[5m]))
+  * sum(rate(search_db_duration_seconds_sum[5m])) / sum(rate(search_db_duration_seconds_count[5m]))
+
+# p95 latency by route
+histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))
+
+# Share of requests that failed with 5xx
+(sum(rate(http_requests_total{status=~"5.."}[5m])) or vector(0)) / sum(rate(http_requests_total[5m]))
+
+# Tasks waiting for a worker
+celery_queue_length
+```
+
+### Trade-offs
+
+- **One process each.** The numbers are in the memory of one process. With `uvicorn --workers 4`,
+  each scrape would reach a random one of four. A Celery prefork pool runs tasks in child
+  processes, whose numbers the worker's endpoint doesn't have. So run the worker with
+  `--pool=solo`, or use the multiprocess mode of `prometheus_client`. Several separate processes
+  are fine, if each has its own port and target.
+- **Numbers start at 0 after a restart.** `rate()` and `increase()` take care of that. But they
+  can miss the very first event of a series, because there is no earlier value to compare with.
+- **Scrape-time values.** The queue length and the document counts are looked up when Prometheus
+  asks, so short peaks in between are missed. Document counts are kept for 15 seconds. If Redis
+  or Postgres doesn't answer, the value is left out, and the graph has a gap.
+- **Audit events** are counted before their transaction is committed, so in rare cases one too
+  many.
+- **No tracing yet.** Metrics show that something is slow, but not where in a single request. The
+  `request_id` in the logs helps a little.
 
 ## Tests
 

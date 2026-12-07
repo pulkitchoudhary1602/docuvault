@@ -6,6 +6,7 @@ from redis import Redis
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core import metrics
 from app.core.rate_limit import rate_limit
 from app.core.redis import get_redis
 from app.db.session import get_db
@@ -40,10 +41,12 @@ def search(
 ):
     cached = get_cached_search(redis, user.id, q, limit, offset, scope)
     response.headers["X-Cache"] = cached.status
+    metrics.inc(metrics.SEARCH_REQUESTS, scope=scope, cache=cached.status.lower())
     if cached.response is not None:
         return cached.response
 
-    results, total = search_documents(db, user, q, limit, offset, scope)
+    with metrics.timer(metrics.SEARCH_DB_DURATION, scope=scope):
+        results, total = search_documents(db, user, q, limit, offset, scope)
     result = SearchResponse(
         query=q, total=total, limit=limit, offset=offset, results=results
     )

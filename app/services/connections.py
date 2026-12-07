@@ -29,6 +29,10 @@ class ConnectionManager:
     def count(self, user_id: uuid.UUID) -> int:
         return len(self._connections.get(user_id, ()))
 
+    def total(self) -> int:
+        # list(): the event loop may add connections while another thread counts.
+        return sum(len(group) for group in list(self._connections.values()))
+
     async def close_all(self) -> None:
         """Close every connection, for when the server shuts down."""
         websockets = [ws for group in self._connections.values() for ws in group]

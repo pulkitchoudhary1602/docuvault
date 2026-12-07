@@ -464,6 +464,7 @@ def test_production_validation():
     unsafe = make_settings(
         APP_ENV="production", SECRET_KEY="k9" * 20,
         POSTGRES_PASSWORD="a-strong-one", S3_SECRET_KEY="a-strong-one",
+        METRICS_TOKEN="a-strong-one",
     )
     validate_production_settings(unsafe)
     unsafe.OCR_TOTAL_TIMEOUT_SECONDS = 451

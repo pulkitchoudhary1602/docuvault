@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core import metrics
 from app.core.audit_actions import Action
 from app.core.logging import get_request_id
 from app.models import AuditEvent, Document, User
@@ -46,6 +47,7 @@ def record(
             request_id=get_request_id(),
         )
     )
+    metrics.inc(metrics.AUDIT_EVENTS, action=action.value)
 
 
 def build_details(details: Details | Callable[[], Details] | None) -> dict[str, Any]:

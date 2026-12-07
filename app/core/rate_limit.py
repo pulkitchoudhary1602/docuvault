@@ -10,6 +10,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.deps import get_current_user
+from app.core import metrics
 from app.core.config import settings
 from app.core.redis import REDIS_ERRORS, get_redis, log_redis_error
 from app.models import User
@@ -92,7 +93,8 @@ def get_window() -> tuple[int, int, int]:
     return now, window_start, window_start + window
 
 
-def too_many_requests(now: int, window_end: int) -> HTTPException:
+def too_many_requests(name: str, now: int, window_end: int) -> HTTPException:
+    metrics.inc(metrics.RATE_LIMIT_REJECTIONS, limiter=name)
     return HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         detail="Too many requests, try again later",
@@ -133,7 +135,7 @@ def check_rate_limit(
         "X-RateLimit-Reset": str(window_end),
     }
     if count > limit:
-        raise too_many_requests(now, window_end)
+        raise too_many_requests(name, now, window_end)
 
 
 class FailureLimit:
@@ -162,7 +164,7 @@ class FailureLimit:
             log_redis_error(logger, "Rate limiting without Redis", exc)
             count = local_counter.get_count(key, window_start)
         if count >= self.limit:
-            raise too_many_requests(now, window_end)
+            raise too_many_requests(self.name, now, window_end)
 
     def count_failure(self, request: Request, redis: Redis) -> None:
         if not settings.RATE_LIMIT_ENABLED:
@@ -180,7 +182,7 @@ class FailureLimit:
             count = local_counter.count_request(key, window_start)
         # Requests at the same time may all have passed check().
         if count > self.limit:
-            raise too_many_requests(now, window_end)
+            raise too_many_requests(self.name, now, window_end)
 
 
 def count_request(redis: Redis, key: str, expire_seconds: int) -> int:

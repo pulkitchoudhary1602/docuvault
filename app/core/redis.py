@@ -1,6 +1,8 @@
 """Access to Redis. Everything goes through a circuit breaker, see circuit_breaker.py."""
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import lru_cache
 
 from redis import Redis
@@ -13,6 +15,7 @@ from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from redis.retry import Retry
 
+from app.core import metrics
 from app.core.circuit_breaker import CircuitBreaker, CircuitOpenError
 from app.core.config import settings
 
@@ -33,16 +36,27 @@ def get_redis_breaker() -> CircuitBreaker:
     return _breaker
 
 
+@contextmanager
+def count_errors(operation: str) -> Iterator[None]:
+    try:
+        yield
+    except (RedisError, OSError):
+        metrics.inc(metrics.REDIS_ERRORS, operation=operation)
+        raise
+
+
 class BreakerPipeline(Pipeline):
     def execute(self, raise_on_error: bool = True) -> list:
-        return get_redis_breaker().call(super().execute, raise_on_error)
+        with count_errors("pipeline"):
+            return get_redis_breaker().call(super().execute, raise_on_error)
 
 
 class BreakerMixin:
     """Makes a Redis client use the circuit breaker. The tests add it to FakeRedis."""
 
     def execute_command(self, *args, **options):
-        return get_redis_breaker().call(super().execute_command, *args, **options)
+        with count_errors(str(args[0]).lower()):  # the name of the command, like "get"
+            return get_redis_breaker().call(super().execute_command, *args, **options)
 
     def pipeline(self, transaction=True, shard_hint=None) -> BreakerPipeline:
         return BreakerPipeline(
@@ -67,6 +81,17 @@ def get_redis() -> Redis:
     )
 
 
+@lru_cache
+def get_broker_redis() -> Redis:
+    """FastAPI dependency: the task queue's database. Not behind the circuit breaker."""
+    return Redis.from_url(
+        settings.REDIS_URL,
+        socket_connect_timeout=settings.REDIS_SOCKET_TIMEOUT_SECONDS,
+        socket_timeout=settings.REDIS_SOCKET_TIMEOUT_SECONDS,
+        retry=Retry(NoBackoff(), 0),
+    )
+
+
 def create_subscriber() -> AsyncRedis:
     """A client for one pub/sub subscription. Subscribe inside breaker.attempt()."""
     return AsyncRedis.from_url(
@@ -81,9 +106,10 @@ def create_subscriber() -> AsyncRedis:
 
 
 def close_redis() -> None:
-    if get_redis.cache_info().currsize:  # it was used
-        get_redis().close()
-        get_redis.cache_clear()
+    for get_client in (get_redis, get_broker_redis):
+        if get_client.cache_info().currsize:  # it was used
+            get_client().close()
+            get_client.cache_clear()
 
 
 def log_redis_error(logger: logging.Logger, what: str, exc: Exception) -> None:

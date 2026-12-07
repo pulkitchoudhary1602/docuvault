@@ -21,6 +21,7 @@ from redis.asyncio.client import PubSub
 
 from app.core.redis import (
     REDIS_ERRORS,
+    count_errors,
     create_subscriber,
     get_redis,
     get_redis_breaker,
@@ -58,7 +59,7 @@ class RedisEventBus(EventBus):
     async def subscribe(self, user_id: uuid.UUID) -> AsyncIterator[AsyncIterator[str]]:
         client = create_subscriber()
         async with client, client.pubsub() as pubsub:
-            with get_redis_breaker().attempt():
+            with count_errors("subscribe"), get_redis_breaker().attempt():
                 await pubsub.subscribe(self._channel(user_id))
                 # Redis confirms with a message. Events after that are never missed.
                 if await pubsub.get_message(timeout=2) is None:

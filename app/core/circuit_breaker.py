@@ -7,9 +7,14 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Literal
 
+from app.core import metrics
+
 logger = logging.getLogger(__name__)
 
 State = Literal["closed", "open", "half_open"]
+
+
+STATE_NUMBERS = {"closed": 0, "half_open": 1, "open": 2}  # for the metric
 
 
 class CircuitOpenError(Exception):
@@ -50,6 +55,7 @@ class CircuitBreaker:
         self.calls = 0  # includes the rejected ones
         self.failures = 0
         self.short_circuited = 0  # rejected calls
+        self._report_state()
 
     @property
     def state(self) -> State:
@@ -120,3 +126,10 @@ class CircuitBreaker:
         self._state = new_state
         self._generation += 1
         self._trial_running = False
+        metrics.inc(metrics.BREAKER_TRANSITIONS, breaker=self.name, to=new_state)
+        self._report_state()
+
+    def _report_state(self) -> None:
+        metrics.set_gauge(
+            metrics.BREAKER_STATE, STATE_NUMBERS[self._state], breaker=self.name
+        )

@@ -6,8 +6,10 @@ from celery.signals import (
     task_postrun,
     task_prerun,
     worker_init,
+    worker_ready,
 )
 
+from app.core import metrics
 from app.core.config import (
     InsecureSettingsError,
     settings,
@@ -61,6 +63,11 @@ def check_settings(**kwargs) -> None:
     except InsecureSettingsError as exc:
         # Celery ignores other exceptions here.
         raise SystemExit(str(exc)) from exc
+
+
+@worker_ready.connect
+def start_metrics_server(**kwargs) -> None:
+    metrics.start_worker_server()
 
 
 @setup_logging.connect  # this also stops Celery from setting up its own logging

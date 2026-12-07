@@ -13,6 +13,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
+from app.core import metrics
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models import WebhookDelivery, WebhookEndpoint
@@ -85,7 +86,8 @@ def attempt_delivery(
         return None
     # No database connection is in use during the request, which may be slow.
     try:
-        outcome = send(delivery_id, attempt)
+        with metrics.timer(metrics.WEBHOOK_DURATION):
+            outcome = send(delivery_id, attempt)
     except SoftTimeLimitExceeded:
         outcome = Outcome(retry=True, error="The attempt took too long")
     return save_outcome(delivery_id, attempt, outcome)
@@ -230,6 +232,9 @@ def save_outcome(
             count_failure(endpoint)
         db.commit()
 
+    metrics.inc(
+        metrics.WEBHOOK_DELIVERIES, outcome=result if delay is None else "retry"
+    )
     logger.log(
         logging.INFO if outcome.success else logging.WARNING,
         "Delivery %s: attempt %s: %s (%s)",

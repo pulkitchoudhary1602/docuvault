@@ -547,6 +547,7 @@ SAFE = {
     "POSTGRES_PASSWORD": "a-strong-one",
     "S3_ACCESS_KEY": "docuvault",
     "S3_SECRET_KEY": "a-strong-one",
+    "METRICS_TOKEN": "a-strong-one",
 }
 
 UNSAFE = [

@@ -13,6 +13,7 @@ python-multipart
 boto3
 celery
 redis
+prometheus_client
 pypdf
 python-docx
 pymupdf  # renders PDF pages for OCR

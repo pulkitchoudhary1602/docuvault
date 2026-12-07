@@ -116,6 +116,10 @@ class Settings(BaseSettings):
     DOCUMENT_STUCK_SECONDS: int = Field(default=900, gt=0)
     DOCUMENT_MAX_REQUEUES: int = Field(default=3, ge=0)
     DOCUMENT_FAIL_AFTER_SECONDS: int = Field(default=3600, gt=0)
+    METRICS_ENABLED: bool = True
+    METRICS_TOKEN: str | None = None  # if set, /metrics requires it
+    METRICS_WORKER_HOST: str = "127.0.0.1"
+    METRICS_WORKER_PORT: int = Field(default=9101, gt=0, le=65535)
     # 0 means forever
     AUDIT_RETENTION_DAYS: int = Field(default=365, ge=0, le=36500)
 
@@ -175,6 +179,8 @@ def validate_production_settings(settings: Settings) -> None:
         # startswith: .env.example also has "changeme-storage"
         if getattr(settings, name).lower().startswith("changeme"):
             problems.append(f"{name} must not be the default")
+    if settings.METRICS_ENABLED and not (settings.METRICS_TOKEN or "").strip():
+        problems.append("METRICS_TOKEN must be set, or METRICS_ENABLED must be false")
     ocr_problem = find_ocr_timeout_problem(settings)
     if ocr_problem:
         problems.append(ocr_problem)

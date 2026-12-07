@@ -9,6 +9,7 @@ import pytesseract
 from celery.exceptions import SoftTimeLimitExceeded
 from PIL import Image
 
+from app.core import metrics
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -94,11 +95,12 @@ def run_tesseract(image: Image.Image, number: int, deadline: float) -> str:
     try:
         # pytesseract starts it without a shell. The image travels in a temporary file
         # with a random name, which pytesseract deletes.
-        text = pytesseract.image_to_string(
-            image,
-            lang=settings.OCR_LANGUAGES,
-            timeout=min(settings.OCR_PAGE_TIMEOUT_SECONDS, left),
-        )
+        with metrics.timer(metrics.OCR_PAGE_DURATION):
+            text = pytesseract.image_to_string(
+                image,
+                lang=settings.OCR_LANGUAGES,
+                timeout=min(settings.OCR_PAGE_TIMEOUT_SECONDS, left),
+            )
     except pytesseract.TesseractError as exc:
         # For example if a language pack is missing
         if "tessdata" in exc.message or "language" in exc.message:
@@ -109,6 +111,7 @@ def run_tesseract(image: Image.Image, number: int, deadline: float) -> str:
     except RuntimeError as exc:  # this is how pytesseract reports a timeout
         check_deadline(deadline)
         raise OcrError(f"OCR took too long on page {number}") from exc
+    metrics.inc(metrics.OCR_PAGES)
     logged_causes.clear()
     return text
 

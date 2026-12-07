@@ -48,6 +48,10 @@ os.environ["WEBHOOK_LEASE_SECONDS"] = "300"
 os.environ["DOCUMENT_STUCK_SECONDS"] = "900"
 os.environ["DOCUMENT_MAX_REQUEUES"] = "3"
 os.environ["DOCUMENT_FAIL_AFTER_SECONDS"] = "3600"
+os.environ["METRICS_ENABLED"] = "true"
+os.environ["METRICS_TOKEN"] = ""
+os.environ["METRICS_WORKER_HOST"] = "127.0.0.1"
+os.environ["METRICS_WORKER_PORT"] = "9101"
 os.environ["AUDIT_RETENTION_DAYS"] = "365"
 
 from pathlib import Path
@@ -63,14 +67,15 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401  (registers the tables on Base.metadata)
-from app.core import rate_limit
+from app.core import metrics, rate_limit
 from app.core import redis as redis_module
 from app.core.circuit_breaker import CircuitBreaker
 from app.core.config import settings
-from app.core.redis import BreakerMixin, get_redis, get_redis_breaker
+from app.core.redis import BreakerMixin, get_broker_redis, get_redis, get_redis_breaker
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app as fastapi_app
+from app.services import state_metrics
 from app.services.notifications import InMemoryEventBus, get_event_bus
 from app.services.storage import get_storage
 from app.tasks.documents import process_document
@@ -198,7 +203,18 @@ class FakeClock:
 
 
 @pytest.fixture(autouse=True)
-def breaker(monkeypatch):
+def reset_metrics(monkeypatch):
+    """Start each test with all metrics at zero."""
+    for metric in set(metrics.registry._names_to_collectors.values()):
+        if metric._labelnames:
+            metric.clear()
+        else:
+            metric._metric_init()
+    monkeypatch.setattr(state_metrics, "status_cache", state_metrics.StatusCache())
+
+
+@pytest.fixture(autouse=True)
+def breaker(monkeypatch, reset_metrics):
     """A new Redis circuit breaker for each test. Its time only moves by breaker.clock.now."""
     real = get_redis_breaker()
     new = CircuitBreaker(
@@ -226,6 +242,12 @@ def redis_client(redis_server):
 
 
 @pytest.fixture
+def broker_client(redis_server):
+    """The task queue's Redis database."""
+    return FakeRedis(server=redis_server, db=1)
+
+
+@pytest.fixture
 def bus():
     return InMemoryEventBus()
 
@@ -247,7 +269,7 @@ def queued_webhooks(monkeypatch):
 
 
 @pytest.fixture
-def client(db_sessionmaker, storage, queued, queued_webhooks, redis_client, bus):
+def client(db_sessionmaker, storage, queued, queued_webhooks, redis_client, broker_client, bus):
     def override_get_db():
         db = db_sessionmaker()
         try:
@@ -258,6 +280,7 @@ def client(db_sessionmaker, storage, queued, queued_webhooks, redis_client, bus)
     fastapi_app.dependency_overrides[get_db] = override_get_db
     fastapi_app.dependency_overrides[get_storage] = lambda: storage
     fastapi_app.dependency_overrides[get_redis] = lambda: redis_client
+    fastapi_app.dependency_overrides[get_broker_redis] = lambda: broker_client
     fastapi_app.dependency_overrides[get_event_bus] = lambda: bus
     yield TestClient(fastapi_app)
     fastapi_app.dependency_overrides.clear()
