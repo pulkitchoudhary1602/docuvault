@@ -5,8 +5,9 @@ import pytest
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models import Document
+from app.models import Document, DocumentPage
 from app.services.documents import clean_filename
+from app.tasks.documents import process_document
 
 PASSWORD = "correct-password"
 
@@ -33,21 +34,36 @@ def upload(client, headers, name="notes.txt", content=b"hello", content_type="te
     )
 
 
-def test_upload_success(client, alice, storage):
+def test_upload_success(client, alice, storage, queued):
     response = upload(client, alice)
 
     assert response.status_code == 201
     body = response.json()
     assert set(body) == {
         "id", "filename", "content_type", "size_bytes",
-        "status", "created_at", "updated_at",
+        "status", "error_message", "page_count", "created_at", "updated_at",
     }
     assert body["filename"] == "notes.txt"
     assert body["size_bytes"] == 5
     assert body["status"] == "processing"
+    assert queued == [body["id"]]
 
     user_id = client.get("/auth/me", headers=alice).json()["id"]
     assert storage.files == {f"{user_id}/{body['id']}/notes.txt": b"hello"}
+
+
+def test_upload_when_queue_is_down(client, alice, storage, monkeypatch):
+    def failing_delay(document_id):
+        raise ConnectionError("Redis is down")
+
+    monkeypatch.setattr(process_document, "delay", failing_delay)
+
+    response = upload(client, alice)
+
+    assert response.status_code == 201
+    assert response.json()["status"] == "failed"
+    assert response.json()["error_message"] == "could not queue processing"
+    assert len(storage.files) == 1
 
 
 def test_upload_without_token(client, storage):
@@ -176,6 +192,21 @@ def test_download_returns_url(client, alice, storage):
     assert response.status_code == 200
     key = next(iter(storage.files))
     assert response.json() == {"url": f"http://storage.test/{key}", "expires_in": 300}
+
+
+def test_delete_removes_pages(client, alice, db_sessionmaker):
+    document_id = upload(client, alice).json()["id"]
+    with db_sessionmaker.begin() as db:
+        db.add(
+            DocumentPage(
+                document_id=uuid.UUID(document_id), page_number=1, content="hello"
+            )
+        )
+
+    assert client.delete(f"/documents/{document_id}", headers=alice).status_code == 204
+
+    with db_sessionmaker() as db:
+        assert db.query(DocumentPage).count() == 0
 
 
 def test_delete_removes_row_and_file(client, alice, storage):

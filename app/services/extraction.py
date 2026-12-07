@@ -1,0 +1,119 @@
+"""Turns file contents into text. Nothing here touches the database."""
+
+import codecs
+from collections.abc import Iterator
+from io import BytesIO
+from itertools import islice
+
+from docx import Document as open_docx
+from docx.table import Table
+from pypdf import PdfReader
+
+from app.core.config import settings
+
+PDF = "application/pdf"
+TXT = "text/plain"
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+class ExtractionError(Exception):
+    """The file can't be read. Permanent, so retrying won't help."""
+
+
+def extract_pages(data: bytes, content_type: str) -> list[str]:
+    """Return one string per page, so page number N is at index N - 1.
+
+    PDF pages without text are kept as "" so that the numbering stays correct.
+    """
+    if content_type == PDF:
+        pages = extract_pdf(data)
+    elif content_type == TXT:
+        pages = split_text(clean_text(decode_text(data)))
+    elif content_type == DOCX:
+        pages = split_text(clean_text(extract_docx(data)))
+    else:
+        raise ExtractionError("Unsupported file type")
+
+    if not any(pages):
+        raise ExtractionError("No text found in the file")
+    return pages
+
+
+def clean_text(text: str) -> str:
+    """Remove what Postgres can't store: NUL characters and broken Unicode."""
+    return text.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+
+
+def extract_pdf(data: bytes) -> list[str]:
+    # Damaged files make pypdf raise many different exceptions, so catch them all.
+    try:
+        reader = PdfReader(BytesIO(data))
+        encrypted = reader.is_encrypted
+    except Exception as exc:
+        raise ExtractionError("The PDF file is corrupt or unreadable") from exc
+    if encrypted:
+        raise ExtractionError("The PDF file is encrypted")
+    try:
+        return [
+            clean_text(page.extract_text()).strip()
+            for page in islice(reader.pages, settings.MAX_EXTRACTED_PAGES)
+        ]
+    except Exception as exc:
+        raise ExtractionError("The PDF file is corrupt or unreadable") from exc
+
+
+def extract_docx(data: bytes) -> str:
+    try:
+        return "\n".join(iter_docx_text(open_docx(BytesIO(data))))
+    except Exception as exc:  # python-docx also raises many different exceptions
+        raise ExtractionError("The DOCX file is corrupt or unreadable") from exc
+
+
+def iter_docx_text(container) -> Iterator[str]:
+    """Yield the text of each paragraph and table cell, in reading order."""
+    for block in container.iter_inner_content():
+        if not isinstance(block, Table):
+            yield block.text
+            continue
+        seen = set()  # a merged cell is listed once per grid square it covers
+        for row in block.rows:
+            for cell in row.cells:
+                if cell._tc not in seen:
+                    seen.add(cell._tc)
+                    yield from iter_docx_text(cell)
+
+
+def decode_text(data: bytes) -> str:
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16", errors="replace")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")  # common on Windows
+
+
+def split_text(text: str) -> list[str]:
+    """Split text into chunks of at most TXT_PAGE_CHARS characters."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    chunks: list[str] = []
+    start = 0
+    while start < len(text) and len(chunks) < settings.MAX_EXTRACTED_PAGES:
+        end = find_cut(text, start, settings.TXT_PAGE_CHARS)
+        chunk = text[start:end].strip()
+        if chunk:
+            chunks.append(chunk)
+        start = end
+    return chunks
+
+
+def find_cut(text: str, start: int, size: int) -> int:
+    """Return where to end the chunk: the last paragraph, line or word break that fits."""
+    limit = start + size
+    if limit >= len(text):
+        return len(text)
+    for separator in ("\n\n", "\n", " "):
+        # Only look in the second half, so chunks don't get too short.
+        position = text.rfind(separator, start + size // 2, limit)
+        if position != -1:
+            return position + len(separator)
+    return limit

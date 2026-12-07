@@ -1,3 +1,4 @@
+import logging
 import re
 import uuid
 from pathlib import PurePosixPath
@@ -8,12 +9,16 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models import Document
+from app.services.extraction import DOCX, PDF, TXT
 from app.services.storage import StorageService
+from app.tasks.documents import process_document
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_TYPES = {
-    ".pdf": "application/pdf",
-    ".txt": "text/plain",
-    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pdf": PDF,
+    ".txt": TXT,
+    ".docx": DOCX,
 }
 MAX_STEM_BYTES = 150  # storage servers limit each part of a key to 255 bytes
 
@@ -88,7 +93,20 @@ def create_document(
         storage.delete(key)
         raise
     db.refresh(document)
+    enqueue_processing(db, document)
     return document
+
+
+def enqueue_processing(db: Session, document: Document) -> None:
+    """Ask the background worker to extract the document's text."""
+    try:
+        process_document.delay(str(document.id))
+    except Exception:  # Redis is down
+        logger.exception("Document %s: could not queue processing", document.id)
+        document.status = "failed"
+        document.error_message = "could not queue processing"
+        db.commit()
+        db.refresh(document)
 
 
 def list_documents(

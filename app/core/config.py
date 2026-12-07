@@ -1,5 +1,6 @@
 from urllib.parse import quote
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -28,6 +29,10 @@ class Settings(BaseSettings):
     S3_BUCKET: str = "docuvault"
     S3_REGION: str = "us-east-1"
     MAX_UPLOAD_MB: int = 20
+
+    REDIS_URL: str = "redis://localhost:6380/0"
+    MAX_EXTRACTED_PAGES: int = Field(default=2000, gt=0)
+    TXT_PAGE_CHARS: int = Field(default=3000, gt=0)
 
     @property
     def DATABASE_URL(self) -> str:

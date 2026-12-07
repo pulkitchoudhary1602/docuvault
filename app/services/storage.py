@@ -46,6 +46,9 @@ class StorageService:
             fileobj, self.bucket, key, ExtraArgs={"ContentType": content_type}
         )
 
+    def download(self, key: str) -> bytes:
+        return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+
     def delete(self, key: str) -> None:
         self.ensure_bucket()
         self.client.delete_object(Bucket=self.bucket, Key=key)

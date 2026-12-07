@@ -10,6 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 if TYPE_CHECKING:  # avoids a circular import at runtime
+    from app.models.document_page import DocumentPage
     from app.models.user import User
 
 
@@ -30,6 +31,8 @@ class Document(Base):
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     storage_key: Mapped[str] = mapped_column(Text, unique=True)
     status: Mapped[str] = mapped_column(Text, default="processing")
+    error_message: Mapped[str | None] = mapped_column(Text)
+    page_count: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -37,4 +40,11 @@ class Document(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
+    # passive_deletes: let the database's ON DELETE CASCADE remove the pages.
+    pages: Mapped[list[DocumentPage]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="DocumentPage.page_number",
+    )
     owner: Mapped[User] = relationship(back_populates="documents")

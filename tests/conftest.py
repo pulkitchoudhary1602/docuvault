@@ -7,10 +7,12 @@ os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
 os.environ["S3_ACCESS_KEY"] = "test-user"
 os.environ["S3_SECRET_KEY"] = "test-password"
 os.environ["MAX_UPLOAD_MB"] = "20"
+os.environ["MAX_EXTRACTED_PAGES"] = "2000"
+os.environ["TXT_PAGE_CHARS"] = "3000"
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -19,6 +21,7 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.main import app as fastapi_app
 from app.services.storage import get_storage
+from app.tasks.documents import process_document
 
 
 class FakeStorage:
@@ -31,6 +34,9 @@ class FakeStorage:
     def upload(self, fileobj, key, content_type):
         self.files[key] = fileobj.read()
         self.upload_count += 1
+
+    def download(self, key):
+        return self.files[key]
 
     def delete(self, key):
         self.files.pop(key, None)
@@ -53,13 +59,26 @@ def db_sessionmaker():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(connection, _):
+        connection.execute("PRAGMA foreign_keys=ON")  # off by default in SQLite
+
     Base.metadata.create_all(engine)
     yield sessionmaker(bind=engine, class_=Session)
     engine.dispose()
 
 
 @pytest.fixture
-def client(db_sessionmaker, storage):
+def queued(monkeypatch):
+    """Replaces the task queue: collects document ids instead of using Redis."""
+    document_ids = []
+    monkeypatch.setattr(process_document, "delay", document_ids.append)
+    return document_ids
+
+
+@pytest.fixture
+def client(db_sessionmaker, storage, queued):
     def override_get_db():
         db = db_sessionmaker()
         try:
