@@ -6,8 +6,10 @@ from sqlalchemy import delete
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
+from app.core.redis import get_redis
 from app.db.session import SessionLocal
 from app.models import Document, DocumentPage
+from app.services.cache import bump_search_version
 from app.services.extraction import ExtractionError, extract_pages
 from app.services.storage import get_storage
 from app.tasks.celery_app import celery_app
@@ -89,12 +91,17 @@ def extract_and_save(document_id: uuid.UUID) -> None:
         document.page_count = len(pages)
         document.status = "ready"
         document.error_message = None
+        owner_id = document.owner_id
+    bump_search_version(get_redis(), owner_id)
     logger.info("Document %s: ready", document_id)
 
 
 def mark_failed(document_id: str, message: str) -> None:
     with SessionLocal.begin() as db:
         document = db.get(Document, uuid.UUID(document_id), with_for_update=True)
-        if document is not None and document.status != "ready":
-            document.status = "failed"
-            document.error_message = message
+        if document is None or document.status == "ready":
+            return
+        document.status = "failed"
+        document.error_message = message
+        owner_id = document.owner_id
+    bump_search_version(get_redis(), owner_id)

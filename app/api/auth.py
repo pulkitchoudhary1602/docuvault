@@ -5,6 +5,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.rate_limit import rate_limit
 from app.core.security import create_access_token
 from app.db.session import get_db
 from app.models import User
@@ -14,7 +15,12 @@ from app.services import auth as auth_service
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-@router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=UserRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("register", "AUTH_RATE_LIMIT", per_user=False))],
+)
 def register(data: UserCreate, db: Annotated[Session, Depends(get_db)]):
     try:
         return auth_service.create_user(db, data.email, data.password)
@@ -24,7 +30,11 @@ def register(data: UserCreate, db: Annotated[Session, Depends(get_db)]):
         ) from exc
 
 
-@router.post("/login", response_model=Token)
+@router.post(
+    "/login",
+    response_model=Token,
+    dependencies=[Depends(rate_limit("login", "AUTH_RATE_LIMIT", per_user=False))],
+)
 def login(
     form: Annotated[OAuth2PasswordRequestForm, Depends()],
     db: Annotated[Session, Depends(get_db)],

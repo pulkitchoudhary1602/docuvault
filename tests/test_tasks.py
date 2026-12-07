@@ -12,9 +12,10 @@ from tests.test_extraction import make_pdf
 
 
 @pytest.fixture(autouse=True)
-def use_test_services(monkeypatch, db_sessionmaker, storage):
+def use_test_services(monkeypatch, db_sessionmaker, storage, redis_client):
     monkeypatch.setattr(tasks, "SessionLocal", db_sessionmaker)
     monkeypatch.setattr(tasks, "get_storage", lambda: storage)
+    monkeypatch.setattr(tasks, "get_redis", lambda: redis_client)
 
 
 @pytest.fixture
@@ -182,3 +183,30 @@ def test_unexpected_error_marks_document_failed(
         process_document(str(document_id))
 
     assert get_document(document_id).status == "failed"
+
+
+@pytest.mark.parametrize(
+    ("data", "status"), [(b"hello", "ready"), (b" ", "failed")]
+)
+def test_finishing_invalidates_cached_searches(
+    add_document, get_document, redis_client, data, status
+):
+    document_id = add_document(data)
+
+    process_document(str(document_id))
+
+    document = get_document(document_id)
+    assert document.status == status
+    assert redis_client.get(f"search_version:{document.owner_id}") == "1"
+
+
+@pytest.mark.parametrize(
+    ("data", "status"), [(b"hello", "ready"), (b" ", "failed")]
+)
+def test_redis_down(add_document, get_document, redis_server, data, status):
+    redis_server.connected = False
+    document_id = add_document(data)
+
+    process_document(str(document_id))
+
+    assert get_document(document_id).status == status

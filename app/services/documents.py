@@ -4,11 +4,13 @@ import uuid
 from pathlib import PurePosixPath
 from typing import BinaryIO
 
+from redis import Redis
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models import Document
+from app.services.cache import bump_search_version
 from app.services.extraction import DOCX, PDF, TXT
 from app.services.storage import StorageService
 from app.tasks.documents import process_document
@@ -136,8 +138,12 @@ def get_document(
     )
 
 
-def delete_document(db: Session, storage: StorageService, document: Document) -> None:
+def delete_document(
+    db: Session, storage: StorageService, redis: Redis, document: Document
+) -> None:
+    owner_id = document.owner_id
     # File first: if the row delete then fails, the request can simply be retried.
     storage.delete(document.storage_key)
     db.delete(document)
     db.commit()
+    bump_search_version(redis, owner_id)

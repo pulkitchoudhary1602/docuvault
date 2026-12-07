@@ -2,10 +2,13 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
+from redis import Redis
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.config import settings
+from app.core.rate_limit import rate_limit
+from app.core.redis import get_redis
 from app.db.session import get_db
 from app.models import Document, User
 from app.schemas.document import DocumentList, DocumentRead, DownloadUrl
@@ -18,6 +21,7 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 Db = Annotated[Session, Depends(get_db)]
+RedisClient = Annotated[Redis, Depends(get_redis)]
 Storage = Annotated[StorageService, Depends(get_storage)]
 
 
@@ -34,7 +38,12 @@ def get_owned_document(document_id: uuid.UUID, user: CurrentUser, db: Db) -> Doc
 OwnedDocument = Annotated[Document, Depends(get_owned_document)]
 
 
-@router.post("", response_model=DocumentRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=DocumentRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("upload", "UPLOAD_RATE_LIMIT", per_user=True))],
+)
 def upload_document(file: UploadFile, user: CurrentUser, db: Db, storage: Storage):
     try:
         return document_service.create_document(
@@ -87,5 +96,7 @@ def download_document(document: OwnedDocument, storage: Storage):
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_document(document: OwnedDocument, db: Db, storage: Storage):
-    document_service.delete_document(db, storage, document)
+def delete_document(
+    document: OwnedDocument, db: Db, storage: Storage, redis: RedisClient
+):
+    document_service.delete_document(db, storage, redis, document)

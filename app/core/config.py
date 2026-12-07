@@ -34,6 +34,16 @@ class Settings(BaseSettings):
     MAX_EXTRACTED_PAGES: int = Field(default=2000, gt=0)
     TXT_PAGE_CHARS: int = Field(default=3000, gt=0)
 
+    REDIS_CACHE_URL: str = "redis://localhost:6380/1"  # database 0 is the task queue
+    SEARCH_CACHE_TTL_SECONDS: int = Field(default=60, gt=0)
+
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    # Requests allowed per window
+    UPLOAD_RATE_LIMIT: int = Field(default=10, gt=0)
+    SEARCH_RATE_LIMIT: int = Field(default=30, gt=0)
+    AUTH_RATE_LIMIT: int = Field(default=10, gt=0)
+
     @property
     def DATABASE_URL(self) -> str:
         # quote() escapes characters like @ or / that would break the URL.

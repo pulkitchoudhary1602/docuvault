@@ -16,3 +16,4 @@ redis
 pypdf
 python-docx
 fpdf2  # only used to generate test PDFs
+fakeredis  # only used by tests

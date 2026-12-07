@@ -67,6 +67,44 @@ Invoke-RestMethod "http://localhost:8001/search?q=annual+report" -Headers $heade
 All the words have to be on the same page. Likewise, `-word` only excludes pages with that
 word, so a document can still match on its other pages.
 
+## Caching and rate limiting
+
+Both use Redis (database 1). If Redis is down, they are skipped with a warning in the log.
+
+**Search cache.** Results are kept for a short time under this key:
+
+```
+search:{user_id}:v{version}:{sha256 of query, limit and offset}
+```
+
+`version` is a counter per user, in `search_version:{user_id}`. When one of the user's
+documents finishes processing or is deleted, the counter goes up by one. The next search
+then uses a new key, so all the old results are ignored, and they expire by themselves.
+
+**Rate limits.** Each request adds one to
+`ratelimit:{name}:{user id or IP}:{start of the time window}`. Over the limit, the response
+is `429 Too Many Requests`. Uploads and searches are counted per user. Logins and
+registrations are counted per IP address, so behind a reverse proxy, configure uvicorn's
+`--forwarded-allow-ips`, or all users will share one limit.
+
+| Header | Meaning |
+| --- | --- |
+| `X-Cache` | `HIT` (from the cache), `MISS` (new result) or `BYPASS` (Redis is down) |
+| `X-RateLimit-Limit` | Requests allowed per window |
+| `X-RateLimit-Remaining` | Requests left in this window |
+| `X-RateLimit-Reset` | When the window ends (Unix time) |
+| `Retry-After` | Seconds to wait (only on 429) |
+
+| Setting | Default |
+| --- | --- |
+| `REDIS_CACHE_URL` | `redis://localhost:6380/1` |
+| `SEARCH_CACHE_TTL_SECONDS` | 60 |
+| `RATE_LIMIT_ENABLED` | true |
+| `RATE_LIMIT_WINDOW_SECONDS` | 60 |
+| `UPLOAD_RATE_LIMIT` | 10 |
+| `SEARCH_RATE_LIMIT` | 30 |
+| `AUTH_RATE_LIMIT` | 10 |
+
 ## Tests
 
 Run the tests with `pytest`. The search tests use a separate `docuvault_test` database, and

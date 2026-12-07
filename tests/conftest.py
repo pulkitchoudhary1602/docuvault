@@ -9,14 +9,22 @@ os.environ["S3_SECRET_KEY"] = "test-password"
 os.environ["MAX_UPLOAD_MB"] = "20"
 os.environ["MAX_EXTRACTED_PAGES"] = "2000"
 os.environ["TXT_PAGE_CHARS"] = "3000"
+os.environ["SEARCH_CACHE_TTL_SECONDS"] = "60"
+os.environ["RATE_LIMIT_ENABLED"] = "true"
+os.environ["RATE_LIMIT_WINDOW_SECONDS"] = "60"
+os.environ["UPLOAD_RATE_LIMIT"] = "10"
+os.environ["SEARCH_RATE_LIMIT"] = "30"
+os.environ["AUTH_RATE_LIMIT"] = "10"
 
 import pytest
+from fakeredis import FakeRedis, FakeServer
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401  (registers the tables on Base.metadata)
+from app.core.redis import get_redis
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app as fastapi_app
@@ -70,6 +78,17 @@ def db_sessionmaker():
 
 
 @pytest.fixture
+def redis_server():
+    """Set redis_server.connected = False to simulate Redis being down."""
+    return FakeServer()
+
+
+@pytest.fixture
+def redis_client(redis_server):
+    return FakeRedis(server=redis_server, decode_responses=True)
+
+
+@pytest.fixture
 def queued(monkeypatch):
     """Replaces the task queue: collects document ids instead of using Redis."""
     document_ids = []
@@ -78,7 +97,7 @@ def queued(monkeypatch):
 
 
 @pytest.fixture
-def client(db_sessionmaker, storage, queued):
+def client(db_sessionmaker, storage, queued, redis_client):
     def override_get_db():
         db = db_sessionmaker()
         try:
@@ -88,5 +107,6 @@ def client(db_sessionmaker, storage, queued):
 
     fastapi_app.dependency_overrides[get_db] = override_get_db
     fastapi_app.dependency_overrides[get_storage] = lambda: storage
+    fastapi_app.dependency_overrides[get_redis] = lambda: redis_client
     yield TestClient(fastapi_app)
     fastapi_app.dependency_overrides.clear()

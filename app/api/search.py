@@ -1,22 +1,32 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import StringConstraints
+from redis import Redis
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.rate_limit import rate_limit
+from app.core.redis import get_redis
 from app.db.session import get_db
 from app.models import User
 from app.schemas.search import SearchResponse
+from app.services.cache import get_cached_search, set_cached_search
 from app.services.search import search_documents
 
 router = APIRouter(tags=["search"])
 
 
-@router.get("/search", response_model=SearchResponse)
+@router.get(
+    "/search",
+    response_model=SearchResponse,
+    dependencies=[Depends(rate_limit("search", "SEARCH_RATE_LIMIT", per_user=True))],
+)
 def search(
+    response: Response,
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
     q: Annotated[
         str,
         StringConstraints(strip_whitespace=True, min_length=2, max_length=200),
@@ -25,7 +35,14 @@ def search(
     limit: Annotated[int, Query(ge=1, le=50)] = 10,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
+    cached = get_cached_search(redis, user.id, q, limit, offset)
+    response.headers["X-Cache"] = cached.status
+    if cached.response is not None:
+        return cached.response
+
     results, total = search_documents(db, user, q, limit, offset)
-    return SearchResponse(
+    result = SearchResponse(
         query=q, total=total, limit=limit, offset=offset, results=results
     )
+    set_cached_search(redis, cached, result)
+    return result
