@@ -6,3 +6,7 @@ httpx
 sqlalchemy
 alembic
 psycopg[binary]
+pyjwt
+pwdlib[argon2]
+pydantic[email]
+python-multipart
