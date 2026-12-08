@@ -1,5 +1,7 @@
 # DocuVault
 
+[![CI](https://github.com/pulkitchoudhary1602/docuvault/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pulkitchoudhary1602/docuvault/actions/workflows/ci.yml)
+
 A document storage platform with content search.
 
 ## Getting started
@@ -187,7 +189,8 @@ The trade-off: the API's image also contains Tesseract, which only the worker ne
   it. Use different ones than in development, and never commit it. They aren't in the images, but
   whoever may use Docker on the server can see them.
 - **Updates:** all versions are fixed, so security updates of packages and images don't arrive by
-  themselves.
+  themselves. [Dependabot](#dependency-updates) suggests them. Those of the operating systems inside
+  our two images are installed by `docker compose -f docker-compose.stack.yml build --no-cache --pull`.
 
 ## Search
 
@@ -1181,3 +1184,60 @@ celery_queue_length
 
 Run the tests with `pytest` (after `pip install -r requirements-dev.txt`). The search and sweeper tests use a separate `docuvault_test` database, and
 are skipped if Postgres isn't running (`pytest -m "not postgres"` leaves them out).
+
+## Continuous integration
+
+GitHub runs `.github/workflows/ci.yml` for every pull request and every push to `main`:
+
+| Job | What it checks |
+| --- | --- |
+| Backend | Lint (only real mistakes), the migrations, and all tests, with coverage |
+| Frontend | Lint, types, tests and build |
+| Docker | Builds both images, and runs the smoke test |
+| Security | Known vulnerabilities in packages and images, and secrets in the git history |
+
+In CI, no test may be skipped: without Postgres or Tesseract, the tests fail instead.
+
+**The smoke test** starts `docker-compose.stack.yml` with an empty database. Through nginx, it
+registers a user, logs in, uploads a text file, waits until it's processed, searches for a word in
+it, and downloads it again. So it proves that the containers work together: migrations, API, worker,
+Postgres, Redis and storage. It doesn't open a browser.
+
+### Running the checks yourself
+
+```powershell
+ruff check .                                          # backend
+pytest --cov=app
+alembic check                                         # needs an up-to-date database
+pip install pip-audit; pip-audit -r requirements.txt --no-deps --disable-pip
+
+cd frontend                                           # frontend
+npm run lint; npm run typecheck; npm test; npm run build
+npm audit --omit=dev --audit-level=high
+```
+
+To make the tests fail instead of skip, set `$env:CI = "true"` first. The smoke test needs Linux or
+WSL, with Docker, curl, jq and openssl:
+
+```bash
+bash scripts/ci_stack_env.sh     # creates .env, unless there is one
+docker compose -f docker-compose.stack.yml up -d --build
+bash scripts/ci_smoke_test.sh
+```
+
+| Script | What it does |
+| --- | --- |
+| `scripts/ci_stack_env.sh` | Copies `.env.example` to `.env`, with new random secrets |
+| `scripts/ci_smoke_test.sh` | Waits for the stack, and tests it |
+| `scripts/ci_pip_audit.sh` | Runs pip-audit, without the vulnerabilities in `.pip-audit-ignore` |
+| `scripts/ci_test_report.py` | Shows the test results on GitHub, and fails if tests were skipped |
+
+If gitleaks reports a secret that was never real, add it to `.gitleaks.toml`. A real one has to be
+replaced, because it stays in the git history.
+
+### Dependency updates
+
+Every week, Dependabot opens pull requests for new versions of Python and npm packages, Docker images
+and GitHub actions. Small updates (minor and patch) are grouped; each major one gets its own. Merge
+them when CI passes, but read the release notes of major ones first. Actions are pinned to commits,
+which Dependabot updates too.

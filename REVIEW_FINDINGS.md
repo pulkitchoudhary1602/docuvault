@@ -282,6 +282,8 @@ None.
 
 ### L15. Gaps in the tests
 
+**Fixed:** CI runs all tests and fails if any are skipped, and the missing tests were added. Still open: comparing check constraints and server defaults.
+
 - **Location:** `tests/`
 - **Problem:**
   - `tests/conftest.py:156`: without Postgres, its tests are skipped instead of failing. The same goes for real Tesseract tests.

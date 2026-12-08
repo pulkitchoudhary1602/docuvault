@@ -1,0 +1,268 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A new push stops the run for the previous one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash  # with "pipefail", unlike the default
+
+# Actions are pinned to a commit, because a tag can be moved to different code. Dependabot
+# updates the commit together with the version in the comment.
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16.16-trixie  # as in docker-compose.yml
+        env:
+          POSTGRES_USER: docuvault
+          POSTGRES_PASSWORD: only-for-ci
+          POSTGRES_DB: docuvault
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U docuvault"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    # No Redis: the tests use a fake one.
+    env:
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: docuvault
+      POSTGRES_PASSWORD: only-for-ci
+      # The tests create docuvault_test next to it.
+      POSTGRES_DB: docuvault
+      # Needed to load the settings, but nothing uses them.
+      SECRET_KEY: only-for-ci-and-at-least-32-bytes-long
+      S3_ACCESS_KEY: only-for-ci
+      S3_SECRET_KEY: only-for-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"  # as in the Dockerfile
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install Tesseract
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+      - name: Install Python packages
+        run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: ruff check --output-format=github .
+      - name: Create the database tables
+        run: alembic upgrade head
+      - name: Compare the models with the migrations
+        run: alembic check
+      - name: Undo and redo the last migration
+        run: |
+          alembic downgrade -1
+          alembic upgrade head
+      - name: Test
+        # GitHub sets CI=true, so missing programs are errors (see tests/requirements.py).
+        run: >-
+          python -m pytest
+          --cov=app --cov-report=xml:reports/coverage.xml
+          --junitxml=reports/junit.xml
+      - name: Upload the reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: backend-reports
+          path: reports/
+          if-no-files-found: ignore
+      - name: Show the results, and fail if tests were skipped
+        if: ${{ !cancelled() }}
+        run: python scripts/ci_test_report.py reports
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "24"  # as in frontend/Dockerfile
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install packages
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Check types
+        run: npm run typecheck
+      - name: Test
+        run: npm test -- --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml
+      - name: Build
+        run: npm run build
+      - name: Upload the report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: frontend-reports
+          path: frontend/reports/
+          if-no-files-found: ignore
+
+  docker:
+    name: Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_FILE: docker-compose.stack.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - name: Today's date
+        id: date
+        run: echo "today=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - name: Build the backend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: docuvault-backend:local
+          build-args: SECURITY_UPDATES=${{ steps.date.outputs.today }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+      - name: Build the web image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: frontend
+          load: true
+          tags: docuvault-web:local
+          build-args: SECURITY_UPDATES=${{ steps.date.outputs.today }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+      - name: Create .env with random secrets
+        run: bash scripts/ci_stack_env.sh .env
+      - name: Start the stack
+        run: docker compose up -d --no-build
+        timeout-minutes: 6
+      - name: Smoke test
+        run: bash scripts/ci_smoke_test.sh
+        timeout-minutes: 8
+      - name: Show the logs
+        if: ${{ failure() }}
+        run: |
+          docker compose ps -a || true
+          docker compose logs --no-color --timestamps --tail 500 || true
+      - name: Stop the stack
+        if: ${{ always() }}
+        run: docker compose down -v --timeout 30
+
+  security:
+    name: Security
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the whole history, for gitleaks
+
+      # "!cancelled()": do all the checks, even if one of them fails.
+      - name: Look for secrets (gitleaks)
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          file="gitleaks_${VERSION}_linux_x64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --retry 3 "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${file}"
+          echo "${SHA256}  ${file}" | sha256sum --check
+          tar -xzf "$file" gitleaks
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/gitleaks" git --redact --verbose --no-banner .
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.13"
+      - name: Check the Python packages (pip-audit)
+        if: ${{ !cancelled() }}
+        run: |
+          pip install pip-audit==2.10.1
+          bash scripts/ci_pip_audit.sh
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Check the npm packages (npm audit)
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=high
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        if: ${{ !cancelled() }}
+      - name: Today's date
+        id: date
+        if: ${{ !cancelled() }}
+        run: echo "today=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - name: Build the backend image
+        id: backend
+        if: ${{ !cancelled() }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: docuvault-backend:local
+          build-args: SECURITY_UPDATES=${{ steps.date.outputs.today }}
+          cache-from: type=gha,scope=backend  # the job "docker" writes it
+      - name: Build the web image
+        id: web
+        if: ${{ !cancelled() }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: frontend
+          load: true
+          tags: docuvault-web:local
+          build-args: SECURITY_UPDATES=${{ steps.date.outputs.today }}
+          cache-from: type=gha,scope=web
+      - name: Check the backend image (Trivy)
+        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: docuvault-backend:local
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Check the web image (Trivy)
+        if: ${{ !cancelled() && steps.web.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: docuvault-web:local
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"

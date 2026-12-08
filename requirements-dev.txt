@@ -1,6 +1,7 @@
 -r requirements.txt
 
 colorama==0.4.6
+coverage==7.18.0
 fakeredis==2.41.0
 fonttools==4.69.1
 fpdf2==2.9.0  # generates test PDFs
@@ -8,4 +9,6 @@ iniconfig==2.3.1
 pluggy==1.7.0
 Pygments==2.21.0
 pytest==9.2.0
+pytest-cov==7.1.0
+ruff==0.17.6
 sortedcontainers==2.4.0

@@ -1,0 +1,3 @@
+# Vulnerabilities that pip-audit should not complain about: one per line, with the id, the reason
+# and when to look at it again. For example:
+# PYSEC-2026-1234  we don't use that function; until 2027-01

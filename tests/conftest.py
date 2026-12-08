@@ -111,6 +111,7 @@ from app.services.notifications import InMemoryEventBus, get_event_bus
 from app.services.storage import get_storage
 from app.tasks.documents import process_document
 from app.tasks.webhooks import deliver_webhook
+from tests.requirements import skip_or_fail
 
 
 TEST_DATABASE = "docuvault_test"
@@ -184,7 +185,7 @@ def test_database_url():
             if not exists:
                 connection.execute(text(f"CREATE DATABASE {TEST_DATABASE}"))
     except OperationalError:
-        pytest.skip(
+        skip_or_fail(
             f"Postgres is not reachable at "
             f"{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}"
         )

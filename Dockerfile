@@ -2,22 +2,29 @@
 # command of each.
 
 # --- Install the Python packages ---
-FROM python:3.13.5-slim-bookworm AS build
+FROM python:3.13.18-slim-bookworm AS build
 
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-RUN python -m venv /opt/venv
+# Without pip: the app doesn't need it, and it contains old copies of other packages.
+RUN python -m venv --without-pip /opt/venv
 COPY requirements.txt .
-RUN /opt/venv/bin/pip install -r requirements.txt
+RUN pip --python /opt/venv/bin/python install -r requirements.txt
 
 # --- The image itself ---
-FROM python:3.13.5-slim-bookworm
+FROM python:3.13.18-slim-bookworm
 
-RUN apt-get update \
+RUN useradd --system --uid 10001 --user-group --no-create-home app \
+    && pip uninstall --yes --root-user-action=ignore pip
+
+# Docker reuses the result of the next command until this changes. CI sets it to the date.
+ARG SECURITY_UPDATES=none
+RUN echo "Security updates: $SECURITY_UPDATES" \
+    && apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --user-group --no-create-home app
+    && rm -rf /var/lib/apt/lists/*
 
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \

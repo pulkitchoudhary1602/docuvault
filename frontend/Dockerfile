@@ -10,6 +10,12 @@ RUN npm run build
 # --- Serve it ---
 FROM nginxinc/nginx-unprivileged:1.31.7-alpine3.24
 
+# Docker reuses the result of the next command until this changes. CI sets it to the date.
+ARG SECURITY_UPDATES=none
+USER root
+RUN echo "Security updates: $SECURITY_UPDATES" && apk upgrade --no-cache
+USER 101
+
 # At startup, the image fills in the variables of the template. Only those that start with
 # DOCUVAULT_, because nginx has variables of its own.
 ENV NGINX_ENVSUBST_FILTER=^DOCUVAULT_ \

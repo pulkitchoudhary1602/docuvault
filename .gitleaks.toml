@@ -1,0 +1,15 @@
+# What counts as a secret: the rules of gitleaks, without the values below. Only list exact values
+# that were never real, and no files or folders, where a real secret could hide.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Placeholders in .env.example, and made-up values in tests and CI"
+regexTarget = "secret"
+regexes = [
+    '''^changeme(-storage)?$''',
+    '''^replace-me-with-a-long-random-string$''',
+    '''^test-secret-key-that-is-at-least-32-bytes$''',
+    '''^test-password$''',
+    '''^only-for-ci(-and-at-least-32-bytes-long)?$''',
+]

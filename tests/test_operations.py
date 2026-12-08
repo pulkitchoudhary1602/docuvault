@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -462,9 +463,11 @@ def test_redis_and_postgres_down(client, postgres, redis_server):
 
 def test_slow_check_is_down(client, postgres, storage, monkeypatch):
     monkeypatch.setattr(health, "CHECK_TIMEOUT_SECONDS", 0.05)
-    monkeypatch.setattr(storage, "ping", lambda: time.sleep(0.5))
+    answer = threading.Event()
+    monkeypatch.setattr(storage, "ping", lambda: answer.wait(10))
 
     code, _, statuses = get_readiness(client)
+    answer.set()  # lets the thread end
 
     assert code == 503
     assert statuses["storage"] == "down"

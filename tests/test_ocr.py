@@ -26,6 +26,7 @@ from app.services.extraction import DOCX, PDF, TXT, ExtractionError, extract
 from app.tasks import documents as tasks
 from app.tasks import sweepers
 from app.tasks.documents import process_document
+from tests.requirements import skip_or_fail
 from tests.test_extraction import make_docx, make_pdf, new_docx
 
 LONG_TEXT = "This page has more than enough text."
@@ -582,11 +583,13 @@ def find_tesseract():
 
 
 TESSERACT = find_tesseract()
-real = pytest.mark.skipif(TESSERACT is None, reason="Tesseract is not installed")
+real = pytest.mark.usefixtures("real_tesseract")
 
 
 @pytest.fixture
 def real_tesseract(monkeypatch):
+    if TESSERACT is None:
+        skip_or_fail("Tesseract is not installed")
     monkeypatch.setattr(settings, "TESSERACT_CMD", TESSERACT)
 
 
