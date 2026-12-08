@@ -21,7 +21,7 @@ from app.core.config import (
 )
 from app.core.security import create_access_token
 from app.models import AuditEvent, Document, DocumentPage, User
-from app.services import ocr
+from app.services import ocr, ocr_image
 from app.services.extraction import DOCX, PDF, TXT, ExtractionError, extract
 from app.tasks import documents as tasks
 from app.tasks import sweepers
@@ -29,7 +29,10 @@ from app.tasks.documents import process_document
 from tests.test_extraction import make_docx, make_pdf, new_docx
 
 LONG_TEXT = "This page has more than enough text."
-NO_TEXT = "No text found in the file"
+NO_TEXT = (
+    "Couldn't read any text. If this is a scan or photo, try a clearer, straighter, "
+    "higher-resolution image."
+)
 
 
 def make_scan(*pages, size=(595, 842)):
@@ -75,6 +78,8 @@ def enable_ocr(monkeypatch):
 
 @pytest.fixture
 def tesseract(monkeypatch):
+    """Without preprocessing. test_ocr_photos.py tests that."""
+    monkeypatch.setattr(settings, "OCR_PREPROCESS", False)
     fake = FakeTesseract()
     monkeypatch.setattr(pytesseract, "image_to_string", fake)
     return fake
@@ -259,8 +264,8 @@ def test_how_tesseract_is_called(tesseract, monkeypatch):
 
 @pytest.mark.parametrize("size", [(2000, 2000), (14000, 200)])
 def test_rendered_size_is_limited(tesseract, monkeypatch, size):
-    monkeypatch.setattr(ocr, "MAX_PIXELS", 1_000_000)
-    monkeypatch.setattr(ocr, "MAX_SIDE", 2000)
+    monkeypatch.setattr(ocr_image, "MAX_PIXELS", 1_000_000)
+    monkeypatch.setattr(ocr_image, "MAX_SIDE", 2000)
 
     extract(make_scan(("text", "x"), size=size), PDF)
 
@@ -463,7 +468,7 @@ def test_production_validation():
     unsafe = make_settings(
         APP_ENV="production", SECRET_KEY="k9" * 20,
         POSTGRES_PASSWORD="a-strong-one", S3_SECRET_KEY="a-strong-one",
-        METRICS_TOKEN="k9" * 12,
+        METRICS_TOKEN="k9" * 12, REDIS_PASSWORD="k9" * 8,
     )
     validate_production_settings(unsafe)
     unsafe.OCR_TOTAL_TIMEOUT_SECONDS = 451

@@ -9,7 +9,7 @@ Requires Python 3.11+ and Docker Desktop. In PowerShell, from this folder:
 ```powershell
 python -m venv venv
 .\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 Copy-Item .env.example .env     # then edit .env (see below)
 
 docker compose up -d                        # start Postgres, RustFS and Redis
@@ -38,6 +38,7 @@ Set these in `.env` before starting:
 | Variable | What it is |
 | --- | --- |
 | `POSTGRES_PASSWORD` | Database password |
+| `REDIS_PASSWORD` | Redis password. Docker Compose doesn't start without it |
 | `SECRET_KEY` | Long random string that signs login tokens |
 | `S3_ACCESS_KEY` | RustFS user name (at least 3 characters) |
 | `S3_SECRET_KEY` | RustFS password (at least 8 characters) |
@@ -54,6 +55,13 @@ These have working defaults: `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_REGION`, `MAX_U
 | Redis (task queue) | localhost:6380 |
 | RustFS API (file storage) | http://localhost:9010 |
 | RustFS console (web page) | http://localhost:9011/rustfs/console/ |
+
+Only your own computer can reach these.
+
+**If you set this up before `REDIS_PASSWORD` existed:** add it to `.env`, run `docker compose up -d`,
+and restart the API, the worker and beat. `REDIS_URL` can stay as it is, because the app adds the
+password by itself. Letters and digits are best:
+`python -c "import secrets; print(secrets.token_hex(24))"`.
 
 Check http://localhost:8001/health, or browse the API docs at http://localhost:8001/docs.
 
@@ -95,6 +103,91 @@ Run the tests with `npm test`. They don't need the API.
 
 Because scripts can read it, the app must stay free of XSS. So never use `innerHTML` or
 `dangerouslySetInnerHTML`.
+
+## Running with Docker
+
+This starts everything in containers, so it only needs Docker Desktop (or Docker Engine with
+Compose 2.24 or newer). Create `.env` as under [Getting started](#getting-started), and then:
+
+```powershell
+docker compose -f docker-compose.stack.yml build      # build the images
+docker compose -f docker-compose.stack.yml up -d      # start, or apply changes
+docker compose -f docker-compose.stack.yml ps -a      # what is running
+docker compose -f docker-compose.stack.yml logs -f api worker
+docker compose -f docker-compose.stack.yml down       # stop. The data stays
+```
+
+Open **http://127.0.0.1:8080**. Files are downloaded from port 9020. No other ports are open.
+
+The data is in the volumes `docuvault-stack_postgres_data`, `docuvault-stack_rustfs_data` and
+`docuvault-stack_redis_data` (`docker volume ls`). They are separate from those for development, so
+the two don't share documents or accounts. **`down -v` deletes them, with all documents.**
+
+| Service | What it does |
+| --- | --- |
+| `web` | nginx: serves the web app, and passes on `/api/` to `api` |
+| `api` | The API. Only `web` can be reached from outside |
+| `worker` | Processes documents and sends webhooks |
+| `beat` | Starts the [sweepers](#sweepers) |
+| `migrate` | Updates the database tables, and then ends |
+| `postgres`, `redis`, `rustfs` | Database, task queue and file storage. The app creates the bucket with the first upload |
+
+**Settings** come from `.env`. A few are replaced in `docker-compose.stack.yml`, mostly addresses
+like `POSTGRES_HOST`, because containers reach each other by name. These are only used here:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `WORKER_CONCURRENCY` | 2 | Tasks that a worker does at the same time, each in its own process |
+| `WORKER_MAX_TASKS_PER_CHILD` | 200 | Such a process is replaced after this many tasks, which frees memory |
+| `WEB_MAX_BODY_SIZE` | 21m | The largest request. Keep it a bit above `MAX_UPLOAD_MB` |
+| `S3_PUBLIC_ENDPOINT_URL` | http://127.0.0.1:9020 | See below |
+
+**Migrations.** With each `up`, `migrate` runs `alembic upgrade head` before the API, the worker and
+beat start. If it fails, they don't start: see `logs migrate`. It does nothing if the tables are up
+to date.
+
+**Restarting and scaling.**
+
+```powershell
+docker compose -f docker-compose.stack.yml restart worker          # doesn't read .env again
+docker compose -f docker-compose.stack.yml up -d --scale worker=3
+```
+
+Use `up -d` after changing `.env`, and `up -d --build` after changing the code. There can be several
+workers, but only one `beat`, or each job runs twice. Stopping a worker waits for its current tasks,
+which can take minutes during OCR.
+
+**The public address of storage.** Browsers download files directly from storage, with a signed URL.
+The signature includes the hostname, so the URL has to be made for the address that browsers use:
+`S3_PUBLIC_ENDPOINT_URL`. The app itself uses `S3_ENDPOINT_URL`. If they are the same, as in
+development, leave it empty. On a server, use a subdomain like `https://files.example.com`, with a
+reverse proxy that passes requests on to RustFS **with the original `Host` header** (nginx:
+`proxy_set_header Host $http_host;`). Otherwise all downloads fail with `SignatureDoesNotMatch`.
+
+**The Redis password** protects the task queue: whoever can write to it can start tasks. It's in
+`REDIS_PASSWORD`, and the app adds it to `REDIS_URL` and `REDIS_CACHE_URL`, unless they contain one.
+
+**Why one image for the backend?** The API, the worker, beat and `migrate` need nearly the same code
+and packages. With one image, they can't have different versions, and there is only one to build.
+The trade-off: the API's image also contains Tesseract, which only the worker needs.
+
+### Production notes
+
+- Set `APP_ENV=production`, `DEBUG=false` and `LOG_FORMAT=json`. The app then refuses
+  [unsafe settings](#running-in-production), and `METRICS_TOKEN` is required.
+- **TLS:** put a reverse proxy with HTTPS in front of port 8080, and of port 9020 for storage. Then
+  let nginx know its address, so that rate limits apply to each user and not to the proxy: see
+  `set_real_ip_from` in `frontend/nginx/default.conf.template`.
+- **HSTS:** set the header `Strict-Transport-Security` in that proxy.
+- **Its logs:** make it not log the paths `/s/` and `/api/public/`, which contain the tokens of
+  [public links](#link-sharing).
+- **Backups:** back up Postgres (`pg_dump`) and the files in RustFS, both at about the same time.
+  One is useless without the other. Try restoring them. Redis needs no backup.
+- **Secrets:** `.env` contains all of them, so only the server's administrator should be able to read
+  it. Use different ones than in development, and never commit it. They aren't in the images, but
+  whoever may use Docker on the server can see them.
+- **Updates:** all versions are fixed, so security updates of packages and images don't arrive by
+  themselves.
 
 ## Search
 
@@ -179,20 +272,53 @@ process a failed document again with `POST /documents/{id}/reprocess`.
 Every PDF first goes through the normal extraction. Only pages with fewer than
 `OCR_MIN_PAGE_CHARS` characters are then read with OCR, so a document can have both kinds of
 pages. Pages that are completely blank are skipped. If OCR finds nothing on a page, the page
-keeps the little text it had. If no page has any text, the document fails with "No text found
-in the file".
+keeps the little text it had. If no page has any text, the document fails with "Couldn't read any
+text. If this is a scan or photo, try a clearer, straighter, higher-resolution image."
 
 `document_pages.source` says where the text of a page comes from: `text` or `ocr`. Searching
 works the same for both. In the API, documents have `ocr_used` (at least one page was read with
 OCR) and `ocr_truncated` (more than `OCR_MAX_PAGES` pages needed it, so the last ones were
 skipped). The audit log has the method (`text`, `ocr` or `mixed`) and the number of pages.
 
+### How a page is read
+
+Photos of paper are often tilted, badly lit and small. So each page is cleaned up first:
+
+1. If the page is just one image, take that image in its original resolution. Otherwise, render
+   the page.
+2. Make it gray, and enlarge it to about `OCR_TARGET_DPI`.
+3. Remove shadows and tints, noise and blur, and increase the contrast.
+
+Then Tesseract reads it, in up to `OCR_MAX_ATTEMPTS_PER_PAGE` attempts:
+
+| Attempt | Strategy | What it expects |
+| --- | --- | --- |
+| 1 | `auto` | A normal page |
+| 2 | `block` | One block of text. The image is now straight (if tilted by up to 10 degrees), and black and white |
+| 3 | `sparse` | Bits of text anywhere, like in a form |
+| 4 | `column` | One column of text in different sizes |
+
+If Tesseract isn't sure about the first attempt, it checks whether the page is sideways or upside
+down, and the next attempts use a turned image.
+
+Words with a confidence below `OCR_MIN_CONFIDENCE` are dropped, and so is what looks like dirt. The
+first attempt that then has `OCR_MIN_PAGE_CHARS` characters wins. If none has, the best one is used, if
+it has at least three words, or one that is almost certain. With `OCR_PREPROCESS=false`, there is none
+of this: pages are rendered at `OCR_DPI` and read once.
+
+| What | How well it works |
+| --- | --- |
+| Clean scans | Good |
+| Photos | Better than without all this, but not guaranteed. Light, sharpness and resolution matter |
+| Handwriting | **Not supported.** Tesseract only knows printed text, so it's dropped or misread |
+
 ### Limits
 
 OCR has its own deadlines, because Celery's time limits don't work on Windows or with
-`--pool=solo`. Each page has a timeout, after which Tesseract is killed. The total time is
-checked before each page. If either is exceeded, the whole document fails, and no pages are
-saved: half a document would look complete in the search.
+`--pool=solo`. Each run of Tesseract has a timeout, after which it's killed. The total time is
+checked before each page and each attempt. If it is exceeded, or the first attempt at a page times
+out, the whole document fails, and no pages are saved: half a document would look complete in the
+search. If a later attempt times out, the page is left with the best one so far.
 
 The [sweeper](#sweepers) queues documents again that have been `processing` for longer than
 `DOCUMENT_STUCK_SECONDS`, counted from when the worker started on them. OCR must be done long
@@ -209,17 +335,22 @@ up all the memory.
 | `OCR_ENABLED` | true | If false, scanned pages have no text |
 | `TESSERACT_CMD` | tesseract | The program, with its path if it's not on `PATH` |
 | `OCR_LANGUAGES` | eng | Language packs, like `eng+deu` |
-| `OCR_DPI` | 200 | Resolution of the rendered pages |
+| `OCR_PREPROCESS` | true | Clean up the images, and try several ways to read them |
+| `OCR_DPI` | 200 | Resolution of the rendered pages. With `OCR_PREPROCESS`, at least `OCR_TARGET_DPI` |
+| `OCR_TARGET_DPI` | 300 | Smaller images are enlarged to this, at most four times |
+| `OCR_MIN_CONFIDENCE` | 40 | Words of which Tesseract is less sure are dropped (0 to 100) |
+| `OCR_MAX_ATTEMPTS_PER_PAGE` | 3 | 1 to 4. More can't exceed the total time |
 | `OCR_MAX_PAGES` | 30 | Pages per document to read with OCR |
-| `OCR_PAGE_TIMEOUT_SECONDS` | 60 | For one page |
+| `OCR_PAGE_TIMEOUT_SECONDS` | 60 | For one attempt at a page |
 | `OCR_TOTAL_TIMEOUT_SECONDS` | 240 | For all pages of a document |
-| `OCR_MIN_PAGE_CHARS` | 20 | A page with fewer characters is treated as an image |
+| `OCR_MIN_PAGE_CHARS` | 20 | A page with fewer characters is treated as an image. Also what OCR must find to be content with an attempt |
 
 ### Trade-offs
 
-- **CPU:** a page takes a second or more of full CPU use, and other tasks wait meanwhile. Busy
-  servers need more workers. More DPI is slower.
-- **Accuracy:** OCR makes mistakes, especially with poor scans, handwriting and tables. Words
+- **CPU:** a page takes a second or more of full CPU use, and bad ones several times as long, because
+  of the attempts. Other tasks wait meanwhile. Busy servers need more workers. A long document of
+  bad photos may exceed the total time. More DPI is slower.
+- **Accuracy:** OCR makes mistakes, especially with poor scans and tables. Words
   that were misread can't be found.
 - **Languages:** each language needs its pack (Debian: `tesseract-ocr-deu`), and each one
   in `OCR_LANGUAGES` makes OCR slower.
@@ -626,6 +757,7 @@ trade-off: someone who knows your email can lock you out for a while.
 
 | Setting | Default |
 | --- | --- |
+| `REDIS_PASSWORD` (for all of Redis) | none |
 | `REDIS_CACHE_URL` | `redis://localhost:6380/1` |
 | `SEARCH_CACHE_TTL_SECONDS` | 60 |
 | `RATE_LIMIT_ENABLED` | true |
@@ -671,7 +803,8 @@ A file that exceeds a limit becomes a failed document with the reason. It's not 
 | `EXTRACTION_TIMEOUT_SECONDS` | 90 | For reading the text, without OCR |
 
 `EXTRACTION_TIMEOUT_SECONDS` plus `OCR_TOTAL_TIMEOUT_SECONDS` (if OCR is enabled) must be at most three
-quarters of `DOCUMENT_STUCK_SECONDS`, or the app refuses to start. Otherwise, the
+quarters of `DOCUMENT_STUCK_SECONDS`, or the app refuses to start. The same goes for
+`CELERY_TASK_TIME_LIMIT` plus `OCR_TOTAL_TIMEOUT_SECONDS`, which must be less. Otherwise, the
 [sweeper](#sweepers) could queue documents again that are still being read.
 
 The time is checked between paragraphs, and between the commands on a PDF page. A single step, like
@@ -683,15 +816,18 @@ unpacking a page, can't be interrupted, but its size is limited.
 
 ```
 uvicorn app.main:app --host 0.0.0.0 --port 8001 --timeout-graceful-shutdown 10
-celery -A app.tasks.celery_app worker
+celery -A app.tasks.celery_app worker --pool=prefork --concurrency=2 --max-tasks-per-child=200
 celery -A app.tasks.celery_app beat
 ```
+
+[Running with Docker](#running-with-docker) does this for you. For the worker's metrics, set the
+environment variable [`PROMETHEUS_MULTIPROC_DIR`](#settings-for-metrics).
 
 With `APP_ENV=production`, the API, the worker and beat refuse to start if:
 
 - a secret is too short or looks like a placeholder (contains `changeme`, `password`, `example` or
   similar). The minimum lengths are 32 for `SECRET_KEY`, 24 for `METRICS_TOKEN` (unless
-  `METRICS_ENABLED` is false), 12 for `POSTGRES_PASSWORD` and `S3_SECRET_KEY`, and 8 for
+  `METRICS_ENABLED` is false), 16 for `REDIS_PASSWORD`, 12 for `POSTGRES_PASSWORD` and `S3_SECRET_KEY`, and 8 for
   `S3_ACCESS_KEY`
 - `ALGORITHM` is not `HS256`, `HS384` or `HS512`
 - `DEBUG` or `WEBHOOK_ALLOW_PRIVATE_NETWORKS` is true
@@ -930,7 +1066,11 @@ use a firewall to block both ports from outside.
 | `METRICS_TOKEN` | none | If set, `/metrics` requires it. Must be set in production, with at least 24 characters |
 | `METRICS_WORKER_HOST` | 127.0.0.1 | Address where the worker shows its metrics |
 | `METRICS_WORKER_PORT` | 9101 | Port of the same |
+| `PROMETHEUS_MULTIPROC_DIR` | none | For a worker with `--pool=prefork`: a folder for the numbers of its processes. Not in `.env`, but as an environment variable of the worker only |
 | `GRAFANA_ADMIN_PASSWORD` | none | Only used when Grafana starts for the first time |
+
+**With Docker.** To measure `docker-compose.stack.yml` instead, see the comments in
+`observability/prometheus.yml` and `docker-compose.observability.yml`.
 
 **Authentication.** With `METRICS_TOKEN`, a request to `/metrics` needs the header
 `Authorization: Bearer <token>`. For Prometheus, write the token into the file
@@ -964,7 +1104,9 @@ those marked W. The others stay at 0, or absent.
 | `document_processing_duration_seconds` | `method` | W | Without the time in the queue |
 | `document_task_retries_total` | | W | Processing tried again after an error |
 | `ocr_pages_total` | | W | Pages read with OCR |
-| `ocr_page_duration_seconds` | | W | Time of Tesseract for one page |
+| `ocr_page_duration_seconds` | | W | Time of reading one page, with all attempts |
+| `ocr_attempts_total` | `strategy` | W | Attempts to read a page: `auto`, `block`, `sparse` or `column` |
+| `ocr_page_outcome_total` | `outcome` | W | Pages: `text`, `low_confidence` (too little text) or `empty` |
 | `sweeper_requeues_total` | `sweeper` | W | Lost work queued again |
 | `celery_queue_length` | | A | Tasks waiting for a worker, without those waiting for a retry |
 | `documents_in_status` | `status` | A | Documents in the database |
@@ -1020,10 +1162,11 @@ celery_queue_length
 ### Trade-offs
 
 - **One process each.** The numbers are in the memory of one process. With `uvicorn --workers 4`,
-  each scrape would reach a random one of four. A Celery prefork pool runs tasks in child
-  processes, whose numbers the worker's endpoint doesn't have. So run the worker with
-  `--pool=solo`, or use the multiprocess mode of `prometheus_client`. Several separate processes
-  are fine, if each has its own port and target.
+  each scrape would reach a random one of four. Several separate processes are fine, if each has
+  its own port and target. The same goes for `--scale worker=3`, where `worker:9101` is a random one.
+- **The prefork pool** runs tasks in child processes. With `PROMETHEUS_MULTIPROC_DIR`, they write
+  their numbers into files, and the worker's endpoint adds them up. The files of replaced
+  processes stay until the worker restarts, or else its counters would go down.
 - **Numbers start at 0 after a restart.** `rate()` and `increase()` take care of that. But they
   can miss the very first event of a series, because there is no earlier value to compare with.
 - **Scrape-time values.** The queue length and the document counts are looked up when Prometheus
@@ -1036,5 +1179,5 @@ celery_queue_length
 
 ## Tests
 
-Run the tests with `pytest`. The search and sweeper tests use a separate `docuvault_test` database, and
+Run the tests with `pytest` (after `pip install -r requirements-dev.txt`). The search and sweeper tests use a separate `docuvault_test` database, and
 are skipped if Postgres isn't running (`pytest -m "not postgres"` leaves them out).

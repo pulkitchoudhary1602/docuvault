@@ -1,0 +1,10 @@
+# Ignore everything, except what the Dockerfile copies. So .env, .git, venv, tests and so on can't
+# end up in the image, and neither can anything that is added later.
+*
+!requirements.txt
+!alembic.ini
+!alembic
+!app
+**/__pycache__
+**/*.pyc
+**/.env*

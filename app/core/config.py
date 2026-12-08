@@ -1,5 +1,5 @@
 from typing import Annotated, Literal, Self
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from pydantic import BeforeValidator, Field, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     S3_ACCESS_KEY: str  # no default, like SECRET_KEY
     S3_SECRET_KEY: str
     S3_ENDPOINT_URL: str = "http://localhost:9010"
+    # How browsers reach storage, if that's different. Used for download URLs.
+    S3_PUBLIC_ENDPOINT_URL: Annotated[str | None, BeforeValidator(empty_to_none)] = None
     S3_BUCKET: str = "docuvault"
     S3_REGION: str = "us-east-1"
     S3_CONNECT_TIMEOUT_SECONDS: float = Field(default=3, gt=0)
@@ -72,6 +74,8 @@ class Settings(BaseSettings):
     S3_MAX_ATTEMPTS: int = Field(default=2, gt=0)
     MAX_UPLOAD_MB: int = 20
 
+    # For all Redis URLs that don't contain a password. Use redis_url and redis_cache_url!
+    REDIS_PASSWORD: str = ""
     REDIS_URL: str = "redis://localhost:6380/0"
     CELERY_TASK_SOFT_TIME_LIMIT: int = Field(default=120, gt=0)  # seconds
     CELERY_TASK_TIME_LIMIT: int = Field(default=150, gt=0)
@@ -95,6 +99,12 @@ class Settings(BaseSettings):
     OCR_TOTAL_TIMEOUT_SECONDS: int = Field(default=240, gt=0)
     # A page with fewer characters is treated as an image
     OCR_MIN_PAGE_CHARS: int = Field(default=20, ge=0)
+    # Clean up photos and bad scans, and try several ways to read them
+    OCR_PREPROCESS: bool = True
+    OCR_TARGET_DPI: int = Field(default=300, ge=100, le=600)
+    OCR_MIN_CONFIDENCE: float = Field(default=40, ge=0, le=100)  # of a word
+    # However many: all together, they have OCR_TOTAL_TIMEOUT_SECONDS.
+    OCR_MAX_ATTEMPTS_PER_PAGE: int = Field(default=3, ge=1, le=4)
 
     REDIS_CACHE_URL: str = "redis://localhost:6380/1"  # database 0 is the task queue
     # For connecting and for each answer. Not for the task queue.
@@ -172,6 +182,14 @@ class Settings(BaseSettings):
         return self.ENABLE_DOCS
 
     @property
+    def redis_url(self) -> str:
+        return add_redis_password(self.REDIS_URL, self.REDIS_PASSWORD)
+
+    @property
+    def redis_cache_url(self) -> str:
+        return add_redis_password(self.REDIS_CACHE_URL, self.REDIS_PASSWORD)
+
+    @property
     def DATABASE_URL(self) -> str:
         # quote() escapes characters like @ or / that would break the URL.
         user = quote(self.POSTGRES_USER, safe="")
@@ -180,6 +198,16 @@ class Settings(BaseSettings):
             f"postgresql+psycopg://{user}:{password}"
             f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
         )
+
+
+def add_redis_password(url: str, password: str) -> str:
+    parts = urlsplit(url)
+    if not password or parts.password:
+        return url
+    user, _, host = parts.netloc.rpartition("@")
+    user = user.removesuffix(":")
+    netloc = f"{user}:{quote(password, safe='')}@{host}"
+    return parts._replace(netloc=netloc).geturl()
 
 
 def find_timeout_problem(settings: Settings) -> str | None:
@@ -200,6 +228,15 @@ def find_timeout_problem(settings: Settings) -> str | None:
             "EXTRACTION_TIMEOUT_SECONDS plus OCR_TOTAL_TIMEOUT_SECONDS must be at most "
             "three quarters of DOCUMENT_STUCK_SECONDS"
         )
+    # When Celery kills the task. See app/tasks/documents.py.
+    seconds = settings.CELERY_TASK_TIME_LIMIT
+    if settings.OCR_ENABLED:
+        seconds += settings.OCR_TOTAL_TIMEOUT_SECONDS
+    if seconds >= settings.DOCUMENT_STUCK_SECONDS:
+        return (
+            "CELERY_TASK_TIME_LIMIT plus OCR_TOTAL_TIMEOUT_SECONDS must be less than "
+            "DOCUMENT_STUCK_SECONDS"
+        )
     return None
 
 
@@ -217,6 +254,7 @@ PLACEHOLDERS = (
 MIN_SECRET_LENGTHS = {
     "SECRET_KEY": 32,
     "POSTGRES_PASSWORD": 12,
+    "REDIS_PASSWORD": 16,
     "S3_ACCESS_KEY": 8,
     "S3_SECRET_KEY": 12,
     "METRICS_TOKEN": 24,

@@ -7,7 +7,7 @@ from botocore.exceptions import ClientError, ConnectTimeoutError, ReadTimeoutErr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.db.session import get_db
 from app.main import app
 from app.models import AuditEvent, Document, DocumentPage
@@ -426,3 +426,49 @@ def test_reprocess_when_queue_is_down(client, alice, failed_id, monkeypatch):
     response = reprocess(client, alice, failed_id)
 
     assert (response.status_code, response.json()["status"]) == (202, "processing")
+
+
+# --- The public address of storage ---
+
+
+@pytest.mark.parametrize(
+    ("public", "expected"),
+    [
+        (None, "http://storage:9000/"),
+        ("https://files.example.com", "https://files.example.com/"),
+        ("http://127.0.0.1:9020", "http://127.0.0.1:9020/"),
+    ],
+)
+def test_download_urls_use_the_public_address(monkeypatch, public, expected):
+    monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "http://storage:9000")
+    monkeypatch.setattr(settings, "S3_PUBLIC_ENDPOINT_URL", public)
+    storage = StorageService()
+
+    url = storage.presigned_download_url("some-key", "report.pdf")
+
+    assert url.startswith(f"{expected}{settings.S3_BUCKET}/some-key?")
+    assert "X-Amz-SignedHeaders=host&" in url
+    # Everything else stays inside.
+    assert storage.client.meta.endpoint_url == "http://storage:9000"
+    with pytest.raises(Exception):
+        storage.ping()
+    assert storage._ping_client.meta.endpoint_url == "http://storage:9000"
+
+
+def test_signature_depends_on_the_public_host(monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr("botocore.auth.get_current_datetime", lambda *a, **k: now)
+    signatures = set()
+    for host in ("a.example.com", "b.example.com"):
+        monkeypatch.setattr(settings, "S3_PUBLIC_ENDPOINT_URL", f"https://{host}")
+        url = StorageService().presigned_download_url("some-key", "report.pdf")
+        signatures.add(url.partition("X-Amz-Signature=")[2].partition("&")[0])
+
+    assert len(signatures) == 2
+
+
+@pytest.mark.parametrize(("value", "expected"), [("", None), ("http://x", "http://x")])
+def test_public_address_may_be_empty(monkeypatch, value, expected):
+    monkeypatch.setenv("S3_PUBLIC_ENDPOINT_URL", value)
+
+    assert Settings(_env_file=None).S3_PUBLIC_ENDPOINT_URL == expected

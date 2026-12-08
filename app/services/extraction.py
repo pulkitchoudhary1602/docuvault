@@ -26,6 +26,12 @@ MAX_PDF_TEXT_CHARS = 20_000_000  # of the whole document
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
+NO_TEXT = (
+    "Couldn't read any text. If this is a scan or photo, try a clearer, straighter, "
+    "higher-resolution image."
+)
+
+
 class ExtractionError(Exception):
     """The file can't be read. Permanent, so retrying won't help."""
 
@@ -88,7 +94,7 @@ def extract(data: bytes, content_type: str) -> Extraction:
     if use_ocr:
         add_ocr(extraction, data)
     if not any(page.text for page in extraction.pages):
-        raise ExtractionError("No text found in the file", "ocr" if use_ocr else "text")
+        raise ExtractionError(NO_TEXT, "ocr" if use_ocr else "text")
     return extraction
 
 

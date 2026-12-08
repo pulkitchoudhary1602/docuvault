@@ -54,6 +54,8 @@ None.
 
 ### H4. Docker Compose opens Redis without a password, Postgres and storage to the network
 
+**Fixed:** all ports are bound to 127.0.0.1, and Redis requires `REDIS_PASSWORD`.
+
 - **Location:** `docker-compose.yml:10`, `:28-29`, `:43`
 - **Problem:** The ports have no `127.0.0.1:` prefix, so Docker publishes them on all interfaces. `docker-compose.observability.yml` does have it.
 - **Impact:** Unless a firewall blocks it, anyone on the same network can read cached search results from Redis, add tasks, send fake notifications, reset rate limits or delete everything in it. Postgres and storage are protected only by their passwords.
@@ -126,12 +128,16 @@ None.
 
 ### M8. The documented production worker shows no metrics
 
+**Fixed:** with `PROMETHEUS_MULTIPROC_DIR`, the metrics of a prefork worker are added up. `docker-compose.stack.yml` uses it.
+
 - **Location:** `README.md:603` and `:906`
 - **Problem:** "Running in production" starts the worker with the default prefork pool. "Observability" says its metrics only work with `--pool=solo`. But solo turns off the time limits (H2, H3).
 - **Impact:** In production, the worker's dashboard panels stay at 0.
 - **Fix:** Use prefork with the multiprocess mode of `prometheus_client`.
 
 ### M9. Dependencies have no versions
+
+**Fixed:** all versions are pinned, and test packages are in `requirements-dev.txt`.
 
 - **Location:** `requirements.txt`, `docker-compose.yml:21`
 - **Problem:** No Python package is pinned, and RustFS uses `latest`. Test packages (`pytest`, `fakeredis`, `fpdf2`) are installed in production.
@@ -243,6 +249,8 @@ None.
 - **Fix:** Count repeated downloads in one row.
 
 ### L12. Download URLs use the internal storage address
+
+**Fixed:** download URLs are signed for `S3_PUBLIC_ENDPOINT_URL`.
 
 - **Location:** `app/services/storage.py:25`
 - **Problem:** Presigned URLs contain `S3_ENDPOINT_URL`.

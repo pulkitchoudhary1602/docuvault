@@ -12,7 +12,11 @@ scrape_configs:
     #   credentials_file: /etc/prometheus/metrics_token
     static_configs:
       - targets: ["host.docker.internal:8001"]
+      # For docker-compose.stack.yml, use this instead (here and below). Also uncomment the
+      # networks in docker-compose.observability.yml.
+      # - targets: ["api:8000"]
 
   - job_name: docuvault-worker
     static_configs:
       - targets: ["host.docker.internal:9101"]
+      # - targets: ["worker:9101"]

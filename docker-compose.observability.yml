@@ -18,6 +18,10 @@ services:
       # If METRICS_TOKEN is set (see prometheus.yml):
       # - ./observability/metrics_token:/etc/prometheus/metrics_token:ro
       - prometheus_data:/prometheus
+    # To measure docker-compose.stack.yml (start that first, and see prometheus.yml):
+    # networks:
+    #   - default
+    #   - docuvault-stack_public
     restart: unless-stopped
 
   grafana:
@@ -37,6 +41,10 @@ services:
     depends_on:
       - prometheus
     restart: unless-stopped
+
+# networks:
+#   docuvault-stack_public:
+#     external: true
 
 volumes:
   prometheus_data:

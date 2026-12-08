@@ -72,7 +72,7 @@ class BreakerRedis(BreakerMixin, Redis):
 def get_redis() -> Redis:
     """FastAPI dependency: one shared client. It connects on first use."""
     return BreakerRedis.from_url(
-        settings.REDIS_CACHE_URL,
+        settings.redis_cache_url,
         decode_responses=True,
         # Give up quickly: the app works without Redis, so don't keep users waiting.
         socket_connect_timeout=settings.REDIS_SOCKET_TIMEOUT_SECONDS,
@@ -85,7 +85,7 @@ def get_redis() -> Redis:
 def get_broker_redis() -> Redis:
     """FastAPI dependency: the task queue's database. Not behind the circuit breaker."""
     return Redis.from_url(
-        settings.REDIS_URL,
+        settings.redis_url,
         socket_connect_timeout=settings.REDIS_SOCKET_TIMEOUT_SECONDS,
         socket_timeout=settings.REDIS_SOCKET_TIMEOUT_SECONDS,
         retry=Retry(NoBackoff(), 0),
@@ -95,7 +95,7 @@ def get_broker_redis() -> Redis:
 def create_subscriber() -> AsyncRedis:
     """A client for one pub/sub subscription. Subscribe inside breaker.attempt()."""
     return AsyncRedis.from_url(
-        settings.REDIS_CACHE_URL,
+        settings.redis_cache_url,
         decode_responses=True,
         socket_connect_timeout=settings.REDIS_SOCKET_TIMEOUT_SECONDS,
         socket_timeout=None,  # events can be hours apart

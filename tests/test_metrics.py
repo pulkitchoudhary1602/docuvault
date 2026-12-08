@@ -1,13 +1,16 @@
 import json
 import logging
+import os
 import re
+import subprocess
+import sys
 import uuid
 from pathlib import Path
 
 import pytest
 from celery.exceptions import Retry
-from celery.signals import worker_ready
-from prometheus_client import CONTENT_TYPE_LATEST
+from celery.signals import worker_init, worker_ready
+from prometheus_client import CONTENT_TYPE_LATEST, Gauge
 from prometheus_client.parser import text_string_to_metric_families
 from pydantic import ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -240,7 +243,7 @@ def test_wrong_links_limit(client, scrape, monkeypatch):
 
 ALLOWED_LABELS = {
     "method", "route", "status", "scope", "cache", "limiter", "breaker", "to", "operation",
-    "outcome", "sweeper", "code", "result", "action", "le",
+    "outcome", "strategy", "sweeper", "code", "result", "action", "le",
 }
 
 
@@ -353,6 +356,7 @@ def process(client, alice, monkeypatch, db_sessionmaker, storage, redis_client, 
 @pytest.fixture
 def with_ocr(monkeypatch):
     monkeypatch.setattr(settings, "OCR_ENABLED", True)
+    monkeypatch.setattr(settings, "OCR_PREPROCESS", False)  # see test_ocr_photos.py
     texts = []
     monkeypatch.setattr(
         ocr.pytesseract, "image_to_string", lambda *args, **kwargs: texts.pop(0)
@@ -598,6 +602,98 @@ def test_worker_starts_if_the_port_is_in_use(monkeypatch, caplog):
     assert "port in use" in caplog.text
 
 
+# --- Several processes (the prefork pool) ---
+
+ROOT = Path(__file__).parent.parent
+
+# Each run stands for one process of a worker. Its process id is the first argument.
+RECORD = """
+import sys
+from prometheus_client import values
+values.ValueClass = values.MultiProcessValue(lambda: int(sys.argv[1]))
+import prometheus_client.metrics
+prometheus_client.metrics.values.ValueClass = values.ValueClass
+from app.core import metrics
+metrics.inc(metrics.DOCUMENTS_PROCESSED, 2, outcome="ready", method="text")
+metrics.observe(metrics.DOCUMENT_DURATION, 3, method="text")
+metrics.set_gauge(metrics.BREAKER_STATE, int(sys.argv[2]), breaker="redis")
+"""
+
+
+@pytest.fixture
+def multiprocess(tmp_path, monkeypatch):
+    """Like a worker with PROMETHEUS_MULTIPROC_DIR and the processes 1001 and 1002."""
+    folder = tmp_path / "metrics"  # doesn't exist yet
+    env = {**os.environ, "PROMETHEUS_MULTIPROC_DIR": str(folder)}
+    for pid, state in (("1001", "0"), ("1002", "2")):
+        subprocess.run(
+            [sys.executable, "-c", RECORD, pid, state], cwd=ROOT, env=env, check=True
+        )
+    processes = tmp_path / "proc"
+    for pid in ("1001", "1002"):
+        (processes / pid).mkdir(parents=True)
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(folder))
+    monkeypatch.setattr(metrics, "PROCESSES", processes)
+    return folder
+
+
+def test_without_the_variable_the_normal_registry_is_used(monkeypatch):
+    assert metrics.get_worker_registry() is metrics.registry
+
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", "")
+    assert metrics.get_worker_registry() is metrics.registry
+    metrics.clear_multiprocess_files()
+
+
+def test_numbers_of_all_processes_are_added(multiprocess):
+    registry = metrics.get_worker_registry()
+
+    assert registry is not metrics.registry
+    get = registry.get_sample_value
+    labels = {"outcome": "ready", "method": "text"}
+    assert get("documents_processed_total", labels) == 4
+    assert get("document_processing_duration_seconds_count", {"method": "text"}) == 2
+    # Without a pid, which would be a label with endless values
+    assert get("circuit_breaker_state", {"breaker": "redis"}) == 2
+    assert get("http_requests_in_progress") == 0
+
+
+def test_gauges_of_dead_processes_disappear(multiprocess):
+    (metrics.PROCESSES / "1002").rmdir()
+
+    get = metrics.get_worker_registry().get_sample_value
+
+    assert get("circuit_breaker_state", {"breaker": "redis"}) == 0
+    labels = {"outcome": "ready", "method": "text"}
+    assert get("documents_processed_total", labels) == 4  # counters stay
+
+
+def test_files_are_cleared_at_startup(multiprocess):
+    assert celery_module.clear_metrics in [
+        ref() for _, ref in get_receivers(worker_init)
+    ]
+    (multiprocess / "other.txt").touch()
+    assert len(list(multiprocess.glob("*.db"))) > 0
+
+    celery_module.clear_metrics()
+
+    assert [file.name for file in multiprocess.iterdir()] == ["other.txt"]
+
+
+def test_worker_server_with_several_processes(multiprocess, servers):
+    celery_module.start_metrics_server()
+
+    ((_, kwargs),) = servers
+    labels = {"outcome": "ready", "method": "text"}
+    assert kwargs["registry"].get_sample_value("documents_processed_total", labels) == 4
+
+
+def test_all_gauges_have_a_mode():
+    for metric in set(metrics.registry._names_to_collectors.values()):
+        if isinstance(metric, Gauge):
+            assert metric._multiprocess_mode in ("livesum", "livemax")
+
+
 # --- Settings ---
 
 SAFE = {
@@ -605,6 +701,7 @@ SAFE = {
     "SECRET_KEY": "k9" * 20,
     "POSTGRES_PASSWORD": "a-strong-one",
     "S3_SECRET_KEY": "a-strong-one",
+    "REDIS_PASSWORD": "k9" * 8,
     "DEBUG": False,
 }
 

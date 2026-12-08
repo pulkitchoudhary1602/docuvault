@@ -6,6 +6,7 @@ from celery.signals import (
     task_postrun,
     task_prerun,
     worker_init,
+    worker_process_init,
     worker_ready,
 )
 
@@ -16,12 +17,12 @@ from app.core.config import (
     validate_production_settings,
 )
 from app.core.logging import configure_logging, get_request_id, start_log_context
-from app.db.session import use_worker_timeout
+from app.db.session import forget_connections, use_worker_timeout
 
 celery_app = Celery(
     "docuvault",
-    broker=settings.REDIS_URL,
-    backend=settings.REDIS_URL,
+    broker=settings.redis_url,
+    backend=settings.redis_url,
     include=["app.tasks.documents", "app.tasks.webhooks", "app.tasks.sweepers"],
 )
 
@@ -72,7 +73,17 @@ def set_database_timeout(**kwargs) -> None:
     use_worker_timeout()
 
 
-@worker_ready.connect
+@worker_init.connect
+def clear_metrics(**kwargs) -> None:
+    metrics.clear_multiprocess_files()
+
+
+@worker_process_init.connect  # with the prefork pool, in each child process
+def separate_from_parent(**kwargs) -> None:
+    forget_connections()
+
+
+@worker_ready.connect  # only in the main process
 def start_metrics_server(**kwargs) -> None:
     metrics.start_worker_server()
 

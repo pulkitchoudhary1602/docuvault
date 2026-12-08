@@ -92,10 +92,10 @@ def test_pdf_keeps_page_numbering_for_blank_pages():
         (b"not a pdf", PDF, "corrupt"),
         (make_pdf("some text")[:200], PDF, "corrupt"),
         (make_pdf("secret", password="pw"), PDF, "encrypted"),
-        (make_pdf(""), PDF, "No text"),
+        (make_pdf(""), PDF, "read any text"),
         (b"not a docx", DOCX, "corrupt"),
-        (make_docx(new_docx()), DOCX, "No text"),
-        (b" \n\x00 ", TXT, "No text"),
+        (make_docx(new_docx()), DOCX, "read any text"),
+        (b" \n\x00 ", TXT, "read any text"),
         (b"hello", "image/png", "Unsupported"),
     ],
 )

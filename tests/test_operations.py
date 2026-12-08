@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timedelta
 
 import pytest
+from celery import Celery
 from celery.exceptions import SoftTimeLimitExceeded
 from celery.signals import before_task_publish
 from docx import Document as new_docx
@@ -20,6 +21,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.api import health
 from app.api import search as search_api
 from app.core import lifespan
+from app.core import redis as redis_module
 from app.core.config import (
     InsecureSettingsError,
     Settings,
@@ -34,6 +36,7 @@ from app.tasks.celery_app import (
     celery_app,
     forget_request_id,
     receive_request_id,
+    separate_from_parent,
     set_database_timeout,
 )
 from tests.test_extraction import make_docx
@@ -555,6 +558,7 @@ SAFE = {
     "DEBUG": False,
     "SECRET_KEY": "k9" * 20,
     "POSTGRES_PASSWORD": "a-strong-one",
+    "REDIS_PASSWORD": "k9" * 8,
     "S3_ACCESS_KEY": "docuvault",
     "S3_SECRET_KEY": "a-strong-one",
     "METRICS_TOKEN": "k9" * 12,
@@ -576,6 +580,9 @@ UNSAFE = [
     ("S3_ACCESS_KEY", ""),
     ("S3_ACCESS_KEY", "minioadmin"),
     ("POSTGRES_PASSWORD", ""),
+    ("REDIS_PASSWORD", ""),
+    ("REDIS_PASSWORD", "k9k9k9k9"),
+    ("REDIS_PASSWORD", "change-me-to-a-long-one"),
     ("POSTGRES_PASSWORD", "<put it here>"),
     ("POSTGRES_PASSWORD", "example-postgres"),
     ("POSTGRES_PASSWORD", "your-postgres-pw"),
@@ -753,3 +760,72 @@ def test_cached_readiness_keeps_the_status_code(client, postgres, monkeypatch):
 
     assert client.get("/health/ready").status_code == 503
     assert client.get("/health").status_code == 200
+
+
+# --- Redis password ---
+
+settings_at_start = settings.model_copy()
+
+
+@pytest.mark.parametrize(
+    ("url", "password", "expected"),
+    [
+        ("redis://host:6380/0", "", "redis://host:6380/0"),
+        ("redis://host:6380/0", "abc", "redis://:abc@host:6380/0"),
+        ("redis://host", "abc", "redis://:abc@host"),
+        ("rediss://host:6380/1?a=b", "abc", "rediss://:abc@host:6380/1?a=b"),
+        ("redis://:@host:6380/0", "abc", "redis://:abc@host:6380/0"),
+        ("redis://user@host:6380/0", "abc", "redis://user:abc@host:6380/0"),
+        # The password in the URL wins.
+        ("redis://:own@host:6380/0", "abc", "redis://:own@host:6380/0"),
+        ("redis://host:6380/0", "a@b:c/d#e%?", "redis://:a%40b%3Ac%2Fd%23e%25%3F@host:6380/0"),
+    ],
+)
+def test_redis_urls(url, password, expected):
+    loaded = make_settings(REDIS_URL=url, REDIS_CACHE_URL=url, REDIS_PASSWORD=password)
+
+    assert loaded.redis_url == loaded.redis_cache_url == expected
+
+
+def test_password_is_used_everywhere(monkeypatch):
+    password = "a@b:c/d#e%?"
+    monkeypatch.setattr(settings, "REDIS_PASSWORD", password)
+    monkeypatch.setattr(settings, "REDIS_URL", "redis://host:6380/0")
+    monkeypatch.setattr(settings, "REDIS_CACHE_URL", "redis://host:6380/1")
+
+    for client, database in (
+        (redis_module.get_redis.__wrapped__(), 1),
+        (redis_module.get_broker_redis.__wrapped__(), 0),
+        (redis_module.create_subscriber(), 1),
+    ):
+        options = client.connection_pool.connection_kwargs
+        assert (options["password"], options["db"]) == (password, database)
+        assert (options["host"], options["port"]) == ("host", 6380)
+
+    # Celery reads the URL itself.
+    queue = Celery(broker=settings.redis_url, backend=settings.redis_url)
+    assert queue.connection().password == password
+    assert queue.backend.connparams["password"] == password
+    assert celery_app.conf.broker_url == settings_at_start.redis_url
+    assert celery_app.conf.result_backend == settings_at_start.redis_url
+
+
+# --- Time limits of the worker ---
+
+
+def test_task_must_be_killed_before_it_counts_as_stuck():
+    make_settings(CELERY_TASK_TIME_LIMIT=899, OCR_ENABLED=False)
+    make_settings(CELERY_TASK_TIME_LIMIT=659, OCR_ENABLED=True)
+
+    for limit, ocr in ((900, False), (660, True)):
+        with pytest.raises(ValidationError, match="CELERY_TASK_TIME_LIMIT"):
+            make_settings(CELERY_TASK_TIME_LIMIT=limit, OCR_ENABLED=ocr)
+
+
+def test_child_processes_get_their_own_connections(monkeypatch):
+    calls = []
+    monkeypatch.setattr(session.engine, "dispose", lambda **kwargs: calls.append(kwargs))
+
+    separate_from_parent()
+
+    assert calls == [{"close": False}]  # they are still in use by the parent

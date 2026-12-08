@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.models import Document, DocumentPage, DocumentShare, User
-from app.services.extraction import PDF, TXT
+from app.services.extraction import NO_TEXT, PDF, TXT
 from app.tasks import documents as tasks
 from app.tasks.documents import process_document
 from tests.test_extraction import make_pdf
@@ -234,7 +234,7 @@ def test_redis_down(add_document, get_document, redis_server, data, status):
             {
                 "status": "failed",
                 "page_count": None,
-                "error_message": "No text found in the file",
+                "error_message": NO_TEXT,
             },
         ),
     ],

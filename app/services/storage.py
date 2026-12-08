@@ -17,9 +17,14 @@ class StorageService:
         self._bucket_ready = False
         self._ping_client = None
         self.client = self._create_client()
+        # Only for signing URLs. The signature includes the host, so the URL can't be
+        # changed afterwards.
+        self.public_client = self._create_client(
+            settings.S3_PUBLIC_ENDPOINT_URL or settings.S3_ENDPOINT_URL
+        )
 
     @staticmethod
-    def _create_client(**config: Any):
+    def _create_client(endpoint_url: str | None = None, **config: Any):
         options = {
             "connect_timeout": settings.S3_CONNECT_TIMEOUT_SECONDS,
             "read_timeout": settings.S3_READ_TIMEOUT_SECONDS,
@@ -28,7 +33,7 @@ class StorageService:
         }
         return boto3.client(
             "s3",
-            endpoint_url=settings.S3_ENDPOINT_URL,
+            endpoint_url=endpoint_url or settings.S3_ENDPOINT_URL,
             region_name=settings.S3_REGION,
             aws_access_key_id=settings.S3_ACCESS_KEY,
             aws_secret_access_key=settings.S3_SECRET_KEY,
@@ -85,7 +90,7 @@ class StorageService:
         """Return a temporary link that downloads the file without logging in."""
         # filename* carries non-English characters; quote() escapes them.
         disposition = f"attachment; filename*=UTF-8''{quote(filename, safe='')}"
-        return self.client.generate_presigned_url(
+        return self.public_client.generate_presigned_url(
             "get_object",
             Params={
                 "Bucket": self.bucket,

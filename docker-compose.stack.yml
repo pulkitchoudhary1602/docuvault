@@ -1,0 +1,185 @@
+# The whole app in containers. Start it with:
+#   docker compose -f docker-compose.stack.yml up -d --build
+#
+# Settings come from .env. Those under "x-environment" replace them, because inside containers
+# the addresses are different.
+name: docuvault-stack  # separate containers and volumes from docker-compose.yml
+
+x-environment: &environment
+  POSTGRES_USER: ${POSTGRES_USER:-docuvault}
+  POSTGRES_DB: ${POSTGRES_DB:-docuvault}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  REDIS_URL: redis://redis:6379/0  # the app adds REDIS_PASSWORD
+  REDIS_CACHE_URL: redis://redis:6379/1
+  S3_ENDPOINT_URL: http://rustfs:9000
+  # The address for browsers
+  S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://127.0.0.1:9020}
+  # In .env, it may be a path on Windows.
+  TESSERACT_CMD: /usr/bin/tesseract
+
+x-backend: &backend
+  image: docuvault-backend:local  # built by the service "migrate"
+  pull_policy: never
+  env_file: .env
+  environment: *environment
+  networks: [internal, public]
+  restart: unless-stopped
+  init: true  # passes on signals, and cleans up after Tesseract
+  security_opt: ["no-new-privileges:true"]
+
+x-needs-everything: &needs-everything
+  migrate:
+    condition: service_completed_successfully
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+  rustfs:
+    condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16.16-trixie
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-docuvault}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-docuvault}
+    networks: [internal]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      # -h: while the database is being created, Postgres can't be reached this way.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  redis:
+    image: redis:7.4.12-bookworm
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+    networks: [internal]
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  rustfs:  # the app creates the bucket with the first upload
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
+    networks: [internal, public]
+    ports:
+      # Browsers download files from here. If you change it, set S3_PUBLIC_ENDPOINT_URL too.
+      - "127.0.0.1:9020:9000"
+    volumes:
+      - rustfs_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  migrate:  # updates the database tables, and then ends
+    <<: *backend
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:  # its command and health check are in the Dockerfile
+    <<: *backend
+    stop_grace_period: 30s
+    depends_on: *needs-everything
+
+  worker:
+    <<: *backend
+    environment:
+      <<: *environment
+      # Lets the child processes share their metrics. Only for the worker!
+      PROMETHEUS_MULTIPROC_DIR: /run/metrics
+      METRICS_WORKER_HOST: 0.0.0.0
+      METRICS_WORKER_PORT: "9101"
+    tmpfs:
+      - /run/metrics:mode=1777
+    command:
+      - celery
+      - --app=app.tasks.celery_app
+      - worker
+      - --pool=prefork
+      - --concurrency=${WORKER_CONCURRENCY:-2}
+      - --max-tasks-per-child=${WORKER_MAX_TASKS_PER_CHILD:-200}
+    # Time to finish the current task, at most CELERY_TASK_TIME_LIMIT + OCR_TOTAL_TIMEOUT_SECONDS
+    stop_grace_period: 400s
+    healthcheck:
+      # "env -u": this command must not write metrics.
+      test:
+        - CMD-SHELL
+        - env -u PROMETHEUS_MULTIPROC_DIR celery --app=app.tasks.celery_app inspect ping --destination "celery@$$HOSTNAME" --timeout 10
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 30s
+    depends_on: *needs-everything
+
+  beat:  # never run two: every job would be started twice
+    <<: *backend
+    command:
+      - celery
+      - --app=app.tasks.celery_app
+      - beat
+      - --schedule=/tmp/celerybeat-schedule
+      - --pidfile=
+    healthcheck:
+      # Beat saves its schedule every few minutes.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import glob, os, sys, time; sys.exit(time.time() - max(map(os.path.getmtime, glob.glob('/tmp/celerybeat-schedule*'))) > 900)"
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on: *needs-everything
+
+  web:  # nginx: the web app, and /api. Its health check is in frontend/Dockerfile.
+    image: docuvault-web:local
+    build: ./frontend
+    environment:
+      DOCUVAULT_MAX_BODY_SIZE: ${WEB_MAX_BODY_SIZE:-21m}
+    networks: [public]
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  internal:
+    internal: true  # no access to the internet
+  public:  # for webhooks, published ports, and everything that web and Prometheus need to reach
+
+volumes:
+  postgres_data:
+  rustfs_data:
+  redis_data:

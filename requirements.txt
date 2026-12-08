@@ -1,22 +1,81 @@
-fastapi
-uvicorn[standard]
-pydantic-settings
-pytest
-httpx
-sqlalchemy
-alembic
-psycopg[binary]
-pyjwt
-pwdlib[argon2]
-pydantic[email]
-python-multipart
-boto3
-celery
-redis
-prometheus_client
-pypdf
-python-docx
-pymupdf  # renders PDF pages for OCR
-pytesseract  # also needs the Tesseract program
-fpdf2  # only used to generate test PDFs
-fakeredis  # only used by tests
+# Exact versions, so that every install is the same. For the tests, install
+# requirements-dev.txt instead.
+
+alembic==1.20.1
+boto3==1.44.19
+celery==5.7.0
+fastapi==0.165.2
+httpx==0.29.0
+numpy==2.5.5
+pillow==13.0.0
+prometheus_client==0.26.0
+psycopg[binary]==3.3.9
+pwdlib[argon2]==0.4.2
+pydantic[email]==2.14.4
+pydantic-settings==2.16.4
+pyjwt==2.15.1
+pymupdf==2.2  # renders PDF pages for OCR
+pypdf==7.3.0
+pytesseract==0.3.13  # also needs the Tesseract program
+python-docx==1.2.0
+python-multipart==0.0.34
+redis==8.2.0
+sqlalchemy==2.1.10
+uvicorn[standard]==0.55.0
+
+# What these need themselves
+amqp==5.4.2
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0
+billiard==4.3.2
+botocore==1.44.19
+certifi==2026.11.20
+cffi==2.1.1
+click==8.5.1
+click-didyoumean==0.3.1
+click-plugins==1.1.1.2
+click-repl==0.4.1
+dnspython==2.9.2
+email-validator==2.4.0
+flatbuffers==25.12.19
+h11==0.16.0
+httpcore==1.0.9
+httptools==0.9.0
+idna==3.21
+jmespath==1.1.0
+kombu==5.7.0
+lxml==6.2.1
+Mako==1.4.3
+MarkupSafe==3.0.4
+networkx==3.7
+onnxruntime==1.32.0
+opentelemetry-api==1.46.1
+packaging==26.4
+prompt_toolkit==3.0.53
+protobuf==7.36.2
+psutil==7.2.2
+psycopg-binary==3.3.9
+pycparser==3.12
+pydantic_core==2.50.5
+pymupdf_layout==2.2
+pymupdf4llm==2.2
+python-dateutil==2.9.0.post0
+python-dotenv==1.2.4
+PyYAML==6.0.4
+s3transfer==0.19.3
+six==1.17.0
+starlette==1.10.0
+tabulate==0.10.0
+typing_extensions==4.16.0
+typing-inspection==0.4.5
+tzdata==2026.6
+tzlocal==5.4.5
+urllib3==2.8.0
+vine==5.1.0
+watchfiles==1.3.0
+wcwidth==0.9.6
+websockets==17.4
+uvloop==0.23.0 ; sys_platform != "win32"

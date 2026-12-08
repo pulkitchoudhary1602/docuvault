@@ -39,6 +39,11 @@ def use_worker_timeout() -> None:
     engine.dispose()  # connections that are open still have the old one
 
 
+def forget_connections() -> None:
+    """For a new child process: connections can't be shared with the parent."""
+    engine.dispose(close=False)
+
+
 def get_db() -> Generator[Session, None, None]:
     """FastAPI dependency: one session per request, always closed afterwards."""
     db = SessionLocal()

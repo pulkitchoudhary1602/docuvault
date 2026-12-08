@@ -1,13 +1,14 @@
-# Docker Compose fills in each ${VARIABLE} from the .env file in this folder.
+# For local development. Docker Compose fills in each ${VARIABLE} from the .env file in this folder.
+# 127.0.0.1 in front of a port: only this computer can connect.
 services:
   postgres:
-    image: postgres:16
+    image: postgres:16.16-trixie
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "${POSTGRES_PORT:-5433}:5432"  # your computer : container
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"  # your computer : container
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -18,15 +19,15 @@ services:
       retries: 5
 
   rustfs:  # S3-compatible file storage
-    image: rustfs/rustfs:latest
+    image: rustfs/rustfs:1.0.7
     environment:
       RUSTFS_VOLUMES: /data
       RUSTFS_CONSOLE_ENABLE: "true"
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY}
       RUSTFS_SECRET_KEY: ${S3_SECRET_KEY}
     ports:
-      - "9010:9000"  # S3 API
-      - "9011:9001"  # web console
+      - "127.0.0.1:9010:9000"  # S3 API
+      - "127.0.0.1:9011:9001"  # web console
     volumes:
       # A named volume gets the right owner (the image's non-root user, 10001).
       - rustfs_data:/data
@@ -38,13 +39,17 @@ services:
       start_period: 30s
 
   redis:  # task queue for the background worker
-    image: redis:7
+    image: redis:7.4.12-bookworm
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}  # for redis-cli below
     ports:
-      - "6380:6379"
+      - "127.0.0.1:6380:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # grep, because redis-cli doesn't fail if the password is wrong.
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
       retries: 5
