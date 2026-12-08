@@ -205,14 +205,14 @@ def owner_id(db_sessionmaker):
 
 @pytest.fixture
 def add_endpoint(db_sessionmaker, owner_id):
-    def add(owner_id=owner_id, events=ALL_EVENTS, **values):
+    def add(owner_id=owner_id, events=ALL_EVENTS, url=URL, **values):
         endpoint_id = uuid.uuid4()
         with db_sessionmaker.begin() as db:
             db.add(
                 WebhookEndpoint(
                     id=endpoint_id,
                     owner_id=owner_id,
-                    url=URL,
+                    url=url,
                     secret=SECRET,
                     events=events,
                     **values,
@@ -269,19 +269,22 @@ class FakeReceiver:
         return httpx.Response(
             self.answer,
             headers={"Location": "https://other.example.com/"},
-            text="response body",
+            content=self.body(),
         )
+
+    async def body(self):
+        yield b"response body"
 
 
 @pytest.fixture
 def receiver(monkeypatch, db_sessionmaker, public_dns):
     receiver = FakeReceiver()
-    real_client = httpx.Client
+    real_client = httpx.AsyncClient
 
     def fake_client(**kwargs):
         return real_client(transport=httpx.MockTransport(receiver.handle), **kwargs)
 
-    monkeypatch.setattr(tasks.httpx, "Client", fake_client)
+    monkeypatch.setattr(tasks.httpx, "AsyncClient", fake_client)
     monkeypatch.setattr(tasks, "SessionLocal", db_sessionmaker)
     return receiver
 

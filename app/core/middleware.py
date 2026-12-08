@@ -10,6 +10,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core import metrics
+from app.core.body_limit import BodyLimitMiddleware
 from app.core.config import settings
 from app.core.logging import get_request_id, log_context
 from app.core.rate_limit import RateLimitHeadersMiddleware
@@ -41,6 +42,7 @@ SECURITY_HEADERS = {
 def add_middleware(app: FastAPI) -> None:
     # The last one added is the outermost: it sees the request first.
     app.add_middleware(RateLimitHeadersMiddleware)
+    app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(UnhandledErrorMiddleware)
     app.add_middleware(
         CORSMiddleware,

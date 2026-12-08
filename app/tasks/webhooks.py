@@ -1,8 +1,11 @@
+import asyncio
 import json
 import logging
 import random
+import threading
 import time
 import uuid
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -29,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 USER_AGENT = "DocuVault-Webhooks/1.0"
 MAX_ERROR_LENGTH = 500
+MAX_RESPONSE_BYTES = 4096
 
 # While an attempt is running, no other worker may start one for this long.
 CLAIM_SECONDS = 60
@@ -135,58 +139,103 @@ def claim_delivery(
         return attempt
 
 
-def create_client() -> httpx.Client:
+def create_client() -> httpx.AsyncClient:
     # trust_env=False: ignore proxy settings, which would bypass the address check.
-    return httpx.Client(
-        timeout=settings.WEBHOOK_TIMEOUT_SECONDS,
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(
+            settings.WEBHOOK_TIMEOUT_SECONDS,
+            connect=settings.WEBHOOK_CONNECT_TIMEOUT_SECONDS,
+        ),
         follow_redirects=False,
         trust_env=False,
     )
 
 
 def send(delivery_id: uuid.UUID, attempt: Attempt) -> Outcome:
+    """Never takes much longer than WEBHOOK_TOTAL_TIMEOUT_SECONDS."""
+    total = settings.WEBHOOK_TOTAL_TIMEOUT_SECONDS
+    deadline = time.monotonic() + total
     try:
         # Check again, because what the hostname points to may have changed.
-        addresses = validate_webhook_url(attempt.url)
+        addresses = validate_in_time(attempt.url, total)
     except UnresolvableHostError as exc:
         return Outcome(retry=True, error=str(exc))
     except InvalidWebhookUrlError as exc:
         return Outcome(retry=False, error=str(exc))
 
-    url = httpx.URL(attempt.url)
-    body = json.dumps(attempt.payload).encode()
-    timestamp = int(time.time())
     try:
-        with (
-            create_client() as client,
-            # stream() doesn't download the response body, which we don't need.
-            client.stream(
-                "POST",
-                # Connect to the checked address, but ask for the original hostname.
-                url.copy_with(host=addresses[0]),
-                extensions={"sni_hostname": url.raw_host.decode("ascii")},
-                content=body,
-                headers={
-                    "Host": url.netloc.decode("ascii"),
-                    "Content-Type": "application/json",
-                    "User-Agent": USER_AGENT,
-                    "X-DocuVault-Event": attempt.event_type,
-                    "X-DocuVault-Delivery": str(delivery_id),
-                    "X-DocuVault-Timestamp": str(timestamp),
-                    "X-DocuVault-Signature": signature_header(
-                        attempt.secret, timestamp, body
-                    ),
-                },
-            ) as response,
-        ):
-            return outcome_of_status(response.status_code)
+        return asyncio.run(post(delivery_id, attempt, addresses[0], deadline))
     except httpx.HTTPError as exc:  # network errors and timeouts
         return Outcome(retry=True, error=f"{type(exc).__name__}: {exc}")
+    except TimeoutError:
+        error = f"The attempt took longer than {total:g} seconds"
+        return Outcome(retry=True, error=error)
     except SoftTimeLimitExceeded:
         raise
     except Exception as exc:
         logger.exception("Delivery %s: unexpected error", delivery_id)
         return Outcome(retry=True, error=f"Unexpected error: {type(exc).__name__}")
+
+
+def validate_in_time(url: str, seconds: float) -> list[str]:
+    """validate_webhook_url() with a time limit, because DNS servers can be slow."""
+    future: Future[list[str]] = Future()
+
+    def run() -> None:
+        try:
+            future.set_result(validate_webhook_url(url))
+        except BaseException as exc:
+            future.set_exception(exc)
+
+    # A lookup can't be cancelled. If it's too slow, it just ends later, on its own.
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        return future.result(timeout=seconds)
+    except TimeoutError as exc:
+        raise UnresolvableHostError("Looking up the hostname took too long") from exc
+
+
+async def post(
+    delivery_id: uuid.UUID, attempt: Attempt, address: str, deadline: float
+) -> Outcome:
+    """Send the request. Raises TimeoutError after the deadline.
+
+    This is async only for the deadline. httpx's own timeouts start again with each byte,
+    so a server that sends one now and then could keep us waiting forever.
+    """
+    url = httpx.URL(attempt.url)
+    body = json.dumps(attempt.payload).encode()
+    timestamp = int(time.time())
+    async with (
+        asyncio.timeout(deadline - time.monotonic()),
+        create_client() as client,
+        client.stream(
+            "POST",
+            # Connect to the checked address, but ask for the original hostname.
+            url.copy_with(host=address),
+            extensions={"sni_hostname": url.raw_host.decode("ascii")},
+            content=body,
+            headers={
+                "Host": url.netloc.decode("ascii"),
+                "Content-Type": "application/json",
+                "User-Agent": USER_AGENT,
+                "X-DocuVault-Event": attempt.event_type,
+                "X-DocuVault-Delivery": str(delivery_id),
+                "X-DocuVault-Timestamp": str(timestamp),
+                "X-DocuVault-Signature": signature_header(
+                    attempt.secret, timestamp, body
+                ),
+            },
+        ) as response,
+    ):
+        # We don't need the response body. Read a little, so that the server can finish
+        # sending a normal one. raw: without unpacking, which could make it huge.
+        size = 0
+        async for chunk in response.aiter_raw():
+            size += len(chunk)
+            if size >= MAX_RESPONSE_BYTES:
+                break
+        return outcome_of_status(response.status_code)
 
 
 def outcome_of_status(code: int) -> Outcome:

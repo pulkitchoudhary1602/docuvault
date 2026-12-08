@@ -1,6 +1,7 @@
 """Turns file contents into text. Nothing here touches the database."""
 
 import codecs
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from io import BytesIO
@@ -9,14 +10,19 @@ from typing import Literal
 
 from celery.exceptions import SoftTimeLimitExceeded
 from docx import Document as open_docx
-from docx.table import Table
+from docx.table import Table, _Cell
 from pypdf import PdfReader
 
 from app.core.config import settings
 from app.services import ocr
+from app.services.docx_check import UnsafeDocxError, check_docx
 
 PDF = "application/pdf"
 TXT = "text/plain"
+# Reading a page's drawing commands can't be interrupted, so limit their size.
+MAX_PDF_PAGE_BYTES = 20_000_000
+MAX_PDF_TEXT_CHARS = 20_000_000  # of the whole document
+
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
@@ -49,6 +55,21 @@ class Extraction:
     def method(self) -> Literal["text", "ocr", "mixed"]:
         sources = {page.source for page in self.pages if page.text}
         return "mixed" if len(sources) > 1 else sources.pop()
+
+
+class Deadline:
+    """The time limit. Celery's doesn't work on Windows or with --pool=solo."""
+
+    def __init__(self) -> None:
+        self.seconds = settings.EXTRACTION_TIMEOUT_SECONDS
+        self.end = time.monotonic() + self.seconds
+
+    def check(self, *args: object) -> None:
+        """Raise ExtractionError if it's over. Ignores args, to be usable as a callback."""
+        if time.monotonic() > self.end:
+            raise ExtractionError(
+                f"Reading the file took longer than {self.seconds:g} seconds"
+            )
 
 
 def extract(data: bytes, content_type: str) -> Extraction:
@@ -102,6 +123,7 @@ def clean_text(text: str) -> str:
 
 
 def extract_pdf(data: bytes) -> list[str]:
+    deadline = Deadline()
     # Damaged files make pypdf raise many different exceptions, so catch them all.
     try:
         reader = PdfReader(BytesIO(data))
@@ -113,37 +135,56 @@ def extract_pdf(data: bytes) -> list[str]:
     if encrypted:
         raise ExtractionError("The PDF file is encrypted")
     try:
-        return [
-            clean_text(page.extract_text()).strip()
-            for page in islice(reader.pages, settings.MAX_EXTRACTED_PAGES)
-        ]
-    except SoftTimeLimitExceeded:
-        raise  # the file is fine, just slow
+        texts = []
+        chars = 0
+        for page in islice(reader.pages, settings.MAX_EXTRACTED_PAGES):
+            deadline.check()
+            contents = page.get_contents()
+            # "is not None", because it's a dict, and empty.
+            if contents is not None and len(contents.get_data()) > MAX_PDF_PAGE_BYTES:
+                raise ExtractionError("The PDF file contains a page that is too complex")
+            # The callback runs for each command on the page.
+            text = page.extract_text(visitor_operand_before=deadline.check)
+            deadline.check()  # pypdf ignores some errors, so maybe also ours
+            texts.append(clean_text(text).strip())
+            chars += len(text)
+            if chars > MAX_PDF_TEXT_CHARS:
+                raise ExtractionError("The PDF file contains too much text")
+        return texts
+    except (ExtractionError, SoftTimeLimitExceeded):
+        raise
     except Exception as exc:
         raise ExtractionError("The PDF file is corrupt or unreadable") from exc
 
 
 def extract_docx(data: bytes) -> str:
+    deadline = Deadline()
     try:
-        return "\n".join(iter_docx_text(open_docx(BytesIO(data))))
-    except SoftTimeLimitExceeded:
-        raise  # the file is fine, just slow
+        check_docx(data)
+    except UnsafeDocxError as exc:
+        raise ExtractionError(str(exc)) from exc
+    try:
+        return "\n".join(iter_docx_text(open_docx(BytesIO(data)), deadline))
+    except (ExtractionError, SoftTimeLimitExceeded):
+        raise
     except Exception as exc:  # python-docx also raises many different exceptions
         raise ExtractionError("The DOCX file is corrupt or unreadable") from exc
 
 
-def iter_docx_text(container) -> Iterator[str]:
+def iter_docx_text(container, deadline: Deadline) -> Iterator[str]:
     """Yield the text of each paragraph and table cell, in reading order."""
     for block in container.iter_inner_content():
+        deadline.check()
         if not isinstance(block, Table):
             yield block.text
             continue
-        seen = set()  # a merged cell is listed once per grid square it covers
-        for row in block.rows:
-            for cell in row.cells:
-                if cell._tc not in seen:
-                    seen.add(cell._tc)
-                    yield from iter_docx_text(cell)
+        # Not row.cells: it lists a merged cell once per column, and a file can claim
+        # billions of columns.
+        for row in block._tbl.tr_lst:
+            for cell in row.tc_lst:
+                deadline.check()
+                if cell.vMerge != "continue":  # otherwise it belongs to the cell above
+                    yield from iter_docx_text(_Cell(cell, block), deadline)
 
 
 def decode_text(data: bytes) -> str:

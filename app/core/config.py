@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     # Websites that may call the API from a browser, separated by commas.
     # NoDecode: otherwise pydantic would expect JSON.
     CORS_ORIGINS: Annotated[list[str], NoDecode, BeforeValidator(split_commas)] = []
+    MAX_REQUEST_BODY_BYTES: int = Field(default=1024 * 1024, gt=0)  # except uploads
     SHUTDOWN_GRACE_SECONDS: float = Field(default=10, gt=0)
 
     POSTGRES_USER: str = "docuvault"
@@ -62,6 +63,12 @@ class Settings(BaseSettings):
     CELERY_TASK_TIME_LIMIT: int = Field(default=150, gt=0)
     MAX_EXTRACTED_PAGES: int = Field(default=2000, gt=0)
     TXT_PAGE_CHARS: int = Field(default=3000, gt=0)
+    EXTRACTION_TIMEOUT_SECONDS: float = Field(default=90, gt=0)  # without OCR
+    # DOCX files are zip files. These limits are for what they unpack to.
+    DOCX_MAX_ENTRIES: int = Field(default=1000, gt=0)
+    DOCX_MAX_UNCOMPRESSED_BYTES: int = Field(default=100 * 1024 * 1024, gt=0)
+    DOCX_MAX_PART_BYTES: int = Field(default=50 * 1024 * 1024, gt=0)
+    DOCX_MAX_COMPRESSION_RATIO: float = Field(default=100, gt=0)
 
     # OCR: reading the text of scanned PDFs, with Tesseract
     OCR_ENABLED: bool = True
@@ -94,7 +101,10 @@ class Settings(BaseSettings):
     PUBLIC_LINK_RATE_LIMIT: int = Field(default=60, gt=0)
     PUBLIC_LINK_FAILURE_LIMIT: int = Field(default=10, gt=0)  # wrong links
 
-    WEBHOOK_TIMEOUT_SECONDS: float = Field(default=5, gt=0)
+    WEBHOOK_CONNECT_TIMEOUT_SECONDS: float = Field(default=3, gt=0)
+    WEBHOOK_TIMEOUT_SECONDS: float = Field(default=5, gt=0)  # waiting for more data
+    # For the whole attempt. Well below CLAIM_SECONDS in app/tasks/webhooks.py.
+    WEBHOOK_TOTAL_TIMEOUT_SECONDS: float = Field(default=10, gt=0, le=45)
     WEBHOOK_MAX_ATTEMPTS: int = Field(default=6, gt=0, le=20)
     # Wait this long after the 1st, 2nd, 3rd... failed attempt
     WEBHOOK_RETRY_DELAYS_SECONDS: list[int] = Field(
@@ -124,8 +134,8 @@ class Settings(BaseSettings):
     AUDIT_RETENTION_DAYS: int = Field(default=365, ge=0, le=36500)
 
     @model_validator(mode="after")
-    def check_ocr_timeout(self) -> Self:
-        problem = find_ocr_timeout_problem(self)
+    def check_timeouts(self) -> Self:
+        problem = find_timeout_problem(self)
         if problem:
             raise ValueError(problem)
         return self
@@ -141,16 +151,24 @@ class Settings(BaseSettings):
         )
 
 
-def find_ocr_timeout_problem(settings: Settings) -> str | None:
-    """OCR must end long before the sweeper takes its document for stuck.
+def find_timeout_problem(settings: Settings) -> str | None:
+    """Processing must end long before the sweeper takes the document for stuck.
 
-    The other half of the time is for the download, the normal extraction and saving.
+    The rest of the time is for the download and saving.
     """
     if (
         settings.OCR_ENABLED
         and 2 * settings.OCR_TOTAL_TIMEOUT_SECONDS > settings.DOCUMENT_STUCK_SECONDS
     ):
         return "OCR_TOTAL_TIMEOUT_SECONDS must be at most half of DOCUMENT_STUCK_SECONDS"
+    seconds = settings.EXTRACTION_TIMEOUT_SECONDS
+    if settings.OCR_ENABLED:
+        seconds += settings.OCR_TOTAL_TIMEOUT_SECONDS
+    if seconds > 0.75 * settings.DOCUMENT_STUCK_SECONDS:
+        return (
+            "EXTRACTION_TIMEOUT_SECONDS plus OCR_TOTAL_TIMEOUT_SECONDS must be at most "
+            "three quarters of DOCUMENT_STUCK_SECONDS"
+        )
     return None
 
 
@@ -181,9 +199,9 @@ def validate_production_settings(settings: Settings) -> None:
             problems.append(f"{name} must not be the default")
     if settings.METRICS_ENABLED and not (settings.METRICS_TOKEN or "").strip():
         problems.append("METRICS_TOKEN must be set, or METRICS_ENABLED must be false")
-    ocr_problem = find_ocr_timeout_problem(settings)
-    if ocr_problem:
-        problems.append(ocr_problem)
+    timeout_problem = find_timeout_problem(settings)
+    if timeout_problem:
+        problems.append(timeout_problem)
     if problems:
         raise InsecureSettingsError(
             "Not safe for APP_ENV=production: " + "; ".join(problems)

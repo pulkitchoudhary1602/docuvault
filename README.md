@@ -192,7 +192,8 @@ saved: half a document would look complete in the search.
 The [sweeper](#sweepers) queues documents again that have been `processing` for longer than
 `DOCUMENT_STUCK_SECONDS`, counted from when the worker started on them. OCR must be done long
 before that, or two workers would do the same work. So the app refuses to start if
-`OCR_TOTAL_TIMEOUT_SECONDS` is more than half of `DOCUMENT_STUCK_SECONDS`.
+`OCR_TOTAL_TIMEOUT_SECONDS` is more than half of `DOCUMENT_STUCK_SECONDS`. There's a similar rule
+for [all of the processing](#limits-for-requests-and-files).
 
 Large pages are rendered with fewer DPI, to at most 25 million pixels. A page that contains an
 image of more than 150 million pixels makes the document fail. Otherwise, a small file could use
@@ -507,7 +508,17 @@ def verify_signature(secret, header, timestamp, body, tolerance=300):
 
 ### Retries
 
-Answer with any 2xx status within 5 seconds.
+Answer quickly, with any 2xx status, and do slow work afterwards. One attempt may take
+`WEBHOOK_TOTAL_TIMEOUT_SECONDS`, from looking up the hostname to the end of your answer. Connecting
+and each pause while waiting for data have their own, shorter limits. If any is exceeded, the
+attempt counts as a timeout, even if your status was 2xx. At most 4 KB of the response body are
+read, and they are ignored.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `WEBHOOK_CONNECT_TIMEOUT_SECONDS` | 3 | For connecting |
+| `WEBHOOK_TIMEOUT_SECONDS` | 5 | For each pause while waiting for data |
+| `WEBHOOK_TOTAL_TIMEOUT_SECONDS` | 10 | For the whole attempt, at most 45 |
 
 | Answer | What happens |
 | --- | --- |
@@ -530,6 +541,13 @@ got lost. Remember the `X-DocuVault-Delivery` ids you've handled, and ignore rep
 - **Secrets are stored unencrypted.** Unlike a password, a secret can't be hashed, because
   it's needed to make signatures. So someone who can read the database can forge them. In
   that case, rotate the secrets. Encrypting them would be safer, but needs a key to manage.
+
+### Trade-offs of webhooks
+
+A worker process sends one delivery at a time, and also processes documents. So many slow receivers
+still delay everything else, each by up to `WEBHOOK_TOTAL_TIMEOUT_SECONDS` per attempt. With more
+worker processes, that matters less. A separate queue with its own worker would keep webhooks
+from delaying documents at all.
 
 ### Trying it out
 
@@ -593,6 +611,37 @@ registrations and public links are counted per IP address, so behind a reverse p
 | `ACTIVITY_RATE_LIMIT` (audit log) | 60 |
 | `PUBLIC_LINK_RATE_LIMIT` | 60 |
 | `PUBLIC_LINK_FAILURE_LIMIT` (wrong links) | 10 |
+
+## Limits for requests and files
+
+**Requests.** A request body that is too large is answered with `413 Content Too Large`, before the
+login is checked. If the client doesn't say how large it is, reading stops at the limit.
+
+**DOCX files** are zip files, and a tiny one can unpack to gigabytes. So each is checked first, by
+unpacking it bit by bit without keeping the result. Files that are encrypted, define XML entities or
+have more than 3 million XML tags are refused too.
+
+**PDF files.** A page may have at most 20 MB of drawing commands, and the document 20 million
+characters of text. Only the first `MAX_EXTRACTED_PAGES` pages are read.
+
+A file that exceeds a limit becomes a failed document with the reason. It's not retried.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `MAX_REQUEST_BODY_BYTES` | 1048576 (1 MB) | For all requests except uploads |
+| `MAX_UPLOAD_MB` | 20 | For an uploaded file (64 KB more for the whole request) |
+| `DOCX_MAX_ENTRIES` | 1000 | Files inside a DOCX file |
+| `DOCX_MAX_UNCOMPRESSED_BYTES` | 104857600 (100 MB) | Size of all of them, unpacked |
+| `DOCX_MAX_PART_BYTES` | 52428800 (50 MB) | Size of each, unpacked |
+| `DOCX_MAX_COMPRESSION_RATIO` | 100 | Unpacked size divided by packed size. Only checked above 1 MB |
+| `EXTRACTION_TIMEOUT_SECONDS` | 90 | For reading the text, without OCR |
+
+`EXTRACTION_TIMEOUT_SECONDS` plus `OCR_TOTAL_TIMEOUT_SECONDS` (if OCR is enabled) must be at most three
+quarters of `DOCUMENT_STUCK_SECONDS`, or the app refuses to start. Otherwise, the
+[sweeper](#sweepers) could queue documents again that are still being read.
+
+The time is checked between paragraphs, and between the commands on a PDF page. A single step, like
+unpacking a page, can't be interrupted, but its size is limited.
 
 ## Operations
 

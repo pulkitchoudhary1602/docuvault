@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded
 from celery.signals import before_task_publish
+from docx import Document as new_docx
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
@@ -27,6 +28,7 @@ from app.core.logging import AppHandler, configure_logging, get_request_id, log_
 from app.main import app
 from app.services import extraction
 from app.tasks.celery_app import celery_app, forget_request_id, receive_request_id
+from tests.test_extraction import make_docx
 
 EMAIL = "alice@example.com"
 PASSWORD = "correct-horse-battery"
@@ -636,6 +638,8 @@ def test_time_limit_is_not_mistaken_for_a_corrupt_file(monkeypatch):
     for name in ("PdfReader", "open_docx"):
         monkeypatch.setattr(extraction, name, fail_with(SoftTimeLimitExceeded()))
 
-    for content_type in (extraction.PDF, extraction.DOCX):
+    # Before opening a DOCX file, we check that it's a zip file.
+    docx = make_docx(new_docx())
+    for data, content_type in ((b"data", extraction.PDF), (docx, extraction.DOCX)):
         with pytest.raises(SoftTimeLimitExceeded):
-            extraction.extract_pages(b"data", content_type)
+            extraction.extract_pages(data, content_type)
