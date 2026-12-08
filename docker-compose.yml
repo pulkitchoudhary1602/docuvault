@@ -39,7 +39,7 @@ services:
       start_period: 30s
 
   redis:  # task queue for the background worker
-    image: redis:7.4.12-bookworm
+    image: redis:8.4.0-bookworm
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"]
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}  # for redis-cli below
