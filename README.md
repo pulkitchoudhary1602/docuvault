@@ -1206,10 +1206,12 @@ are skipped if Postgres isn't running (`pytest -m "not postgres"` leaves them ou
 
 ## Performance and resilience
 
-- [Load test](docs/load-test.md): how fast it is with many users, with and without the search cache.
-  The tests are in [loadtest/](loadtest/README.md).
-- [Failure drill](docs/failure-drill.md): what happens when Redis, Postgres, storage, the worker, beat
-  or the API fails. The scripts are in [drills/](drills/README.md).
+- **[Load test](docs/load-test.md):** search has a p50 of 14 ms with the cache (93.1% hits) and 61 ms without.
+- **[Failure drill](docs/failure-drill.md):** we broke Redis, Postgres, storage, the worker and the API under
+  load. All seven drills run recovered without manual intervention.
+- **A hanging Postgres** used to block the app for over 90 s after it was back. Now the app recovers in about 1 s.
+- All numbers are single runs on a laptop. To run them yourself: [loadtest/](loadtest/README.md) and
+  [drills/](drills/README.md).
 - [Security review](docs/security-review.md): what a review of the code found, and what was fixed.
 
 ## Continuous integration
