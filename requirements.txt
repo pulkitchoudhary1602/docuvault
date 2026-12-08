@@ -62,7 +62,7 @@ pycparser==3.12
 pydantic_core==2.50.5
 pymupdf_layout==2.2
 pymupdf4llm==2.2
-python-dateutil==2.9.0.post0
+python-dateutil==4.0.0
 python-dotenv==1.2.4
 PyYAML==6.0.4
 s3transfer==0.19.3
