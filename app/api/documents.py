@@ -6,7 +6,6 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
-    Query,
     Response,
     UploadFile,
     status,
@@ -14,12 +13,11 @@ from fastapi import (
 from redis import Redis
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import CurrentUser, Db, Limit, Offset
 from app.core.audit_actions import Action
 from app.core.config import settings
 from app.core.rate_limit import rate_limit
 from app.core.redis import get_redis
-from app.db.session import get_db
 from app.models import Document, User
 from app.schemas.document import (
     DocumentList,
@@ -47,15 +45,9 @@ DOWNLOAD_URL_SECONDS = 300
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
-CurrentUser = Annotated[User, Depends(get_current_user)]
-Db = Annotated[Session, Depends(get_db)]
 Bus = Annotated[EventBus, Depends(get_event_bus)]
 RedisClient = Annotated[Redis, Depends(get_redis)]
 Storage = Annotated[StorageService, Depends(get_storage)]
-
-
-Limit = Annotated[int, Query(ge=1, le=100)]
-Offset = Annotated[int, Query(ge=0)]
 
 # A document, and the current user's access to it
 DocumentAccess = tuple[Document, Access]
@@ -120,6 +112,11 @@ def upload_document(
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail="Only .pdf, .txt and .docx files are allowed",
+        ) from exc
+    except document_service.WrongSignatureError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="The file's content doesn't match its type",
         ) from exc
     except document_service.EmptyFileError as exc:
         raise HTTPException(
@@ -197,6 +194,30 @@ def download_document(
     return DownloadUrl(url=url, expires_in=DOWNLOAD_URL_SECONDS)
 
 
+@router.post(
+    "/{document_id}/reprocess",
+    response_model=DocumentRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[
+        Depends(rate_limit("reprocess", "REPROCESS_RATE_LIMIT", per_user=True))
+    ],
+)
+def reprocess_document(
+    document_access: ForOwner, user: CurrentUser, db: Db, redis: RedisClient, bus: Bus
+):
+    document, access = document_access
+    try:
+        document_service.reprocess_document(db, redis, bus, document, user)
+    except DocumentNotFoundError as exc:
+        raise document_not_found() from exc
+    except document_service.DocumentNotFailedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only failed documents can be processed again",
+        ) from exc
+    return DocumentRead.from_document(document, access)
+
+
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_document(
     document_access: ForOwner,
@@ -218,6 +239,7 @@ def delete_document(
     response_model=ShareRead,
     status_code=status.HTTP_201_CREATED,
     responses={200: {"model": ShareRead, "description": "Existing share updated"}},
+    dependencies=[Depends(rate_limit("share", "SHARE_RATE_LIMIT", per_user=True))],
 )
 def share_document(
     data: ShareCreate,

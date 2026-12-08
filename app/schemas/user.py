@@ -3,10 +3,12 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
+from app.schemas.text import SafeText
+
 
 class UserCreate(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=8, max_length=128)
+    password: SafeText = Field(min_length=8, max_length=128)
 
 
 class UserRead(BaseModel):

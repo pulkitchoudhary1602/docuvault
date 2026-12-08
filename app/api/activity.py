@@ -1,10 +1,12 @@
 import uuid
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import AwareDatetime
+from pydantic import AfterValidator, AwareDatetime
 
-from app.api.documents import CurrentUser, Db, Limit, Offset, document_not_found
+from app.api.deps import CurrentUser, Db, Limit, Offset
+from app.api.documents import document_not_found
 from app.core.audit_actions import Action
 from app.core.rate_limit import rate_limit
 from app.schemas.audit import ActivityList, ActivityRead
@@ -16,15 +18,25 @@ router = APIRouter(
 )
 
 
+def to_utc(value: datetime) -> datetime:
+    try:
+        return value.astimezone(timezone.utc)
+    except OverflowError:  # in the year 1 or 9999
+        raise ValueError("is out of range") from None
+
+
+Time = Annotated[AwareDatetime, AfterValidator(to_utc)]
+
+
 class Filters:
     """The query parameters of both endpoints."""
 
     def __init__(
         self,
         action: Annotated[list[Action], Query(description="Any of these")] = [],
-        since: AwareDatetime | None = None,
+        since: Time | None = None,
         until: Annotated[
-            AwareDatetime | None, Query(description="Before this time")
+            Time | None, Query(description="Before this time")
         ] = None,
         limit: Limit = 20,
         offset: Offset = 0,

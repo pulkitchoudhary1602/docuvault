@@ -61,6 +61,21 @@ os.environ["METRICS_TOKEN"] = ""
 os.environ["METRICS_WORKER_HOST"] = "127.0.0.1"
 os.environ["METRICS_WORKER_PORT"] = "9101"
 os.environ["AUDIT_RETENTION_DAYS"] = "365"
+os.environ["ENABLE_DOCS"] = ""
+os.environ["READINESS_CACHE_SECONDS"] = "0"
+os.environ["DB_STATEMENT_TIMEOUT_MS"] = "15000"
+os.environ["DB_WORKER_STATEMENT_TIMEOUT_MS"] = "60000"
+os.environ["DB_POOL_TIMEOUT_SECONDS"] = "10"
+os.environ["S3_CONNECT_TIMEOUT_SECONDS"] = "3"
+os.environ["S3_READ_TIMEOUT_SECONDS"] = "10"
+os.environ["S3_MAX_ATTEMPTS"] = "2"
+os.environ["REPROCESS_RATE_LIMIT"] = "10"
+os.environ["SHARE_RATE_LIMIT"] = "30"
+os.environ["WEBHOOK_SEND_RATE_LIMIT"] = "10"
+os.environ["LOGIN_ACCOUNT_MAX_FAILURES"] = "10"
+os.environ["LOGIN_ACCOUNT_WINDOW_SECONDS"] = "900"
+os.environ["WEBHOOK_DELIVERY_RETENTION_DAYS"] = "30"
+os.environ["DOCUMENT_QUEUE_WAIT_SECONDS"] = "1800"
 
 from pathlib import Path
 
@@ -75,6 +90,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401  (registers the tables on Base.metadata)
+from app.api import health
 from app.core import metrics, rate_limit
 from app.core import redis as redis_module
 from app.core.circuit_breaker import CircuitBreaker
@@ -219,6 +235,7 @@ def reset_metrics(monkeypatch):
         else:
             metric._metric_init()
     monkeypatch.setattr(state_metrics, "status_cache", state_metrics.StatusCache())
+    monkeypatch.setattr(health, "readiness_cache", health.ReadinessCache())
 
 
 @pytest.fixture(autouse=True)
@@ -241,6 +258,7 @@ def local_counter(monkeypatch):
     """The rate limiter's counter for when Redis is down, empty for each test."""
     counter = rate_limit.LocalCounter()
     monkeypatch.setattr(rate_limit, "local_counter", counter)
+    monkeypatch.setattr(rate_limit, "local_login_counter", rate_limit.LocalCounter())
     return counter
 
 

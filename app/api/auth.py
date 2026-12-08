@@ -1,18 +1,17 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, Form, HTTPException, status
 
-from app.api.deps import get_current_user
-from app.core.rate_limit import rate_limit
+from app.api.deps import CurrentUser, Db
+from app.core.rate_limit import LoginFailureLimit, RedisClient, rate_limit
 from app.core.security import create_access_token
-from app.db.session import get_db
-from app.models import User
+from app.schemas.text import SafeText
 from app.schemas.user import Token, UserCreate, UserRead
 from app.services import auth as auth_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+failure_limit = LoginFailureLimit()
 
 
 @router.post(
@@ -25,13 +24,27 @@ router = APIRouter(prefix="/auth", tags=["auth"])
         )
     ],
 )
-def register(data: UserCreate, db: Annotated[Session, Depends(get_db)]):
+def register(data: UserCreate, db: Db):
     try:
         return auth_service.create_user(db, data.email, data.password)
     except auth_service.EmailAlreadyRegisteredError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Email already registered"
         ) from exc
+
+
+class LoginForm:
+    """Like FastAPI's OAuth2PasswordRequestForm, which accepts text that we can't store."""
+
+    def __init__(
+        self,
+        # OAuth2 calls it "username"; here it holds the email.
+        username: Annotated[SafeText, Form()],
+        password: Annotated[SafeText, Form(json_schema_extra={"format": "password"})],
+        grant_type: Annotated[str | None, Form(pattern="^password$")] = None,
+    ) -> None:
+        self.email = username
+        self.password = password
 
 
 @router.post(
@@ -43,21 +56,21 @@ def register(data: UserCreate, db: Annotated[Session, Depends(get_db)]):
         )
     ],
 )
-def login(
-    form: Annotated[OAuth2PasswordRequestForm, Depends()],
-    db: Annotated[Session, Depends(get_db)],
-):
-    # The OAuth2 form calls the field "username"; here it holds the email.
-    user = auth_service.authenticate_user(db, form.username, form.password)
+def login(form: Annotated[LoginForm, Depends()], db: Db, redis: RedisClient):
+    email = auth_service.normalize_email(form.email)
+    failure_limit.check(redis, email)
+    user = auth_service.authenticate_user(db, email, form.password)
     if user is None:
+        failure_limit.count_failure(redis, email)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    failure_limit.reset(redis, email)
     return Token(access_token=create_access_token(user.id))
 
 
 @router.get("/me", response_model=UserRead)
-def me(user: Annotated[User, Depends(get_current_user)]):
+def me(user: CurrentUser):
     return user

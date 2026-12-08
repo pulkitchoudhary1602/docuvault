@@ -43,7 +43,9 @@ Set these in `.env` before starting:
 | `S3_SECRET_KEY` | RustFS password (at least 8 characters) |
 
 These have working defaults: `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_REGION`, `MAX_UPLOAD_MB`,
-`REDIS_URL`, `MAX_EXTRACTED_PAGES`, `TXT_PAGE_CHARS`.
+`REDIS_URL`, `MAX_EXTRACTED_PAGES`, `TXT_PAGE_CHARS`, `APP_NAME`, `POSTGRES_USER`, `POSTGRES_DB`,
+`POSTGRES_HOST`, `POSTGRES_PORT`, `ALGORITHM` (for login tokens) and `ACCESS_TOKEN_EXPIRE_MINUTES`
+(how long a login lasts).
 
 | Service | Address |
 | --- | --- |
@@ -75,8 +77,11 @@ no CORS settings are needed.
 | My documents | Upload files (drag them in, or click), and download, rename or delete them |
 | Shared with me | Other people's documents. You can rename those you may edit |
 | Search | Type in the box at the top to search inside all these documents. The search is in the URL, so you can bookmark it |
+| Activity | What happened to your documents, see [Audit log](#audit-log) |
+| Public link | What visitors with a [link](#link-sharing) see. Needs no account |
 
-Documents that are still processing are checked every 3 seconds.
+Changes show up by themselves, through [live updates](#real-time-notifications). Only while those
+aren't connected, documents that are still processing are checked every 3 seconds.
 
 Run the tests with `npm test`. They don't need the API.
 
@@ -100,7 +105,7 @@ you. It needs a login token.
 | --- | --- |
 | `q` | What to search for (2 to 200 characters) |
 | `scope` | Where: `all` (default), `name` or `content` |
-| `limit`, `offset` | Which part of the results (`limit`: default 10, max 50) |
+| `limit`, `offset` | Which part of the results (`limit`: default 10, max 50; `offset`: max 100000, as in all lists) |
 
 ### Contents
 
@@ -166,8 +171,8 @@ It's a separate program, which the worker starts:
 
 If Tesseract or a language is missing, documents that need OCR fail with "OCR is not available
 on this server". The worker logs the cause once as an error. It doesn't retry, because waiting
-doesn't install a program. Other documents are not affected. Later, a failed document can be
-processed again by queueing `process_document` with its id, or by uploading it again.
+doesn't install a program. Other documents are not affected. Later, the owner can
+process a failed document again with `POST /documents/{id}/reprocess`.
 
 ### When it runs
 
@@ -230,6 +235,7 @@ A document's owner can share it with other users, with `view` or `edit` permissi
 | Find in search | `GET /search` | yes | yes | yes | not in results |
 | Rename | `PATCH /documents/{id}` | yes | yes | 403 | 404 |
 | Delete | `DELETE /documents/{id}` | yes | 403 | 403 | 404 |
+| Process again (if it failed, else 409) | `POST /documents/{id}/reprocess` | yes | 403 | 403 | 404 |
 | Share, or change a share | `POST /documents/{id}/shares` | yes | 403 | 403 | 404 |
 | List shares | `GET /documents/{id}/shares` | yes | 403 | 403 | 404 |
 | Remove someone's share | `DELETE /documents/{id}/shares/{user_id}` | yes | own only | own only | 404 |
@@ -240,6 +246,8 @@ shared with you.
 **Why 404 and not 403?** Without access, you get the same 404 as for a document that doesn't
 exist. A 403 would reveal that it does. Once a document is shared with you, you already know
 it exists, so doing more than you're allowed to gives an honest 403.
+
+Sharing again with the same permission changes nothing: it sends no event and records nothing.
 
 ## Link sharing
 
@@ -329,7 +337,8 @@ Both have `limit` and `offset`. Times need a time zone, like `2026-01-31T12:00:0
 | `document.uploaded`, `document.deleted` | |
 | `document.renamed` | `old_name`, `new_name` |
 | `document.downloaded` (by a user) | |
-| `document.processed` | `page_count` |
+| `document.processed` | `page_count`, `method`, `ocr_pages`, `truncated` |
+| `document.reprocess_requested` | |
 | `document.failed` | `reason` |
 | `share.added` | `permission` |
 | `share.changed` | `old_permission`, `new_permission` |
@@ -374,7 +383,7 @@ browser's connection itself.
 
 | Event | Sent to | When | `data` |
 | --- | --- | --- | --- |
-| `document.processed` | Everyone with access | Processing ends (ready or failed) | `document_id`, `filename`, `status`, `page_count`, `error_message` |
+| `document.processed` | Everyone with access | Processing ends (`ready` or `failed`), or is started again (`processing`) | `document_id`, `filename`, `status`, `page_count`, `error_message` |
 | `document.renamed` | Everyone with access | Renamed | `document_id`, `filename` (the new one), `old_filename` |
 | `document.deleted` | Everyone who had access | Deleted | `document_id`, `filename` |
 | `document.shared` | Grantee | Shared, or permission changed | `document_id`, `filename`, `permission`, `shared_by` |
@@ -568,6 +577,17 @@ retries.
 If Redis is down when an event happens, its deliveries stay `pending`. A
 [sweeper](#sweepers) sends them later, or marks them as failed if the webhook is disabled.
 
+### Settings for webhooks
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `WEBHOOK_MAX_ENDPOINTS_PER_USER` | 5 | Webhooks a user may have |
+| `WEBHOOK_MAX_ATTEMPTS` | 6 | Attempts per delivery |
+| `WEBHOOK_RETRY_DELAYS_SECONDS` | [30, 120, 600, 3600, 21600] | Time before each retry |
+| `WEBHOOK_DISABLE_AFTER_FAILURES` | 10 | Failed deliveries in a row that disable a webhook |
+| `WEBHOOK_SIGNATURE_TOLERANCE_SECONDS` | 300 | Age at which `verify_signature` rejects a request |
+| `WEBHOOK_DELIVERY_RETENTION_DAYS` | 30 | Finished deliveries are deleted after this. 0 keeps them forever |
+
 ## Caching and rate limiting
 
 Both use Redis (database 1). If Redis is down, they are skipped, except that logins,
@@ -586,9 +606,15 @@ search then uses a new key, so all the old results are ignored, and they expire 
 
 **Rate limits.** Each request adds one to
 `ratelimit:{name}:{user id or IP}:{start of the time window}`. Over the limit, the response
-is `429 Too Many Requests`. Uploads and searches are counted per user. Logins,
+is `429 Too Many Requests`. Logins,
 registrations and public links are counted per IP address, so behind a reverse proxy, configure uvicorn's
-`--forwarded-allow-ips`, or all users will share one limit.
+`--forwarded-allow-ips`, or all users will share one limit. Everything else is counted per user.
+
+**Failed logins** are also counted per account, whatever the IP address. After
+`LOGIN_ACCOUNT_MAX_FAILURES`, logins to it get a 429 until the time window is over, even with the
+right password. A successful login sets the count back to 0. Emails without an account are treated
+the same, so the limit doesn't reveal which exist. Redis only sees a hash of the email. The
+trade-off: someone who knows your email can lock you out for a while.
 
 | Header | Meaning |
 | --- | --- |
@@ -607,7 +633,12 @@ registrations and public links are counted per IP address, so behind a reverse p
 | `UPLOAD_RATE_LIMIT` | 10 |
 | `SEARCH_RATE_LIMIT` | 30 |
 | `AUTH_RATE_LIMIT` | 10 |
+| `LOGIN_ACCOUNT_MAX_FAILURES` | 10 |
+| `LOGIN_ACCOUNT_WINDOW_SECONDS` | 900 |
+| `REPROCESS_RATE_LIMIT` | 10 |
+| `SHARE_RATE_LIMIT` | 30 |
 | `WEBHOOK_RATE_LIMIT` (adding webhooks) | 10 |
+| `WEBHOOK_SEND_RATE_LIMIT` (test and redeliver) | 10 |
 | `ACTIVITY_RATE_LIMIT` (audit log) | 60 |
 | `PUBLIC_LINK_RATE_LIMIT` | 60 |
 | `PUBLIC_LINK_FAILURE_LIMIT` (wrong links) | 10 |
@@ -616,6 +647,9 @@ registrations and public links are counted per IP address, so behind a reverse p
 
 **Requests.** A request body that is too large is answered with `413 Content Too Large`, before the
 login is checked. If the client doesn't say how large it is, reading stops at the limit.
+
+**File types.** A PDF file must start with `%PDF-` and a DOCX file like a zip file, or the upload is
+answered with `415 Unsupported Media Type`.
 
 **DOCX files** are zip files, and a tiny one can unpack to gigabytes. So each is checked first, by
 unpacking it bit by bit without keeping the result. Files that are encrypted, define XML entities or
@@ -655,10 +689,19 @@ celery -A app.tasks.celery_app beat
 
 With `APP_ENV=production`, the API, the worker and beat refuse to start if:
 
-- `SECRET_KEY` has fewer than 32 characters or looks like a placeholder
-- `DEBUG` is true
-- `POSTGRES_PASSWORD` or `S3_SECRET_KEY` still starts with `changeme`
-- `METRICS_ENABLED` is true but `METRICS_TOKEN` is not set
+- a secret is too short or looks like a placeholder (contains `changeme`, `password`, `example` or
+  similar). The minimum lengths are 32 for `SECRET_KEY`, 24 for `METRICS_TOKEN` (unless
+  `METRICS_ENABLED` is false), 12 for `POSTGRES_PASSWORD` and `S3_SECRET_KEY`, and 8 for
+  `S3_ACCESS_KEY`
+- `ALGORITHM` is not `HS256`, `HS384` or `HS512`
+- `DEBUG` or `WEBHOOK_ALLOW_PRIVATE_NETWORKS` is true
+- `RATE_LIMIT_ENABLED` is false
+
+In any environment, they also refuse if the time limits don't fit together: those for
+[OCR](#ocr) and [all of the processing](#limits-for-requests-and-files).
+
+The pages `/docs`, `/redoc`, `/openapi.json` and `/demo` are off in production, unless `ENABLE_DOCS`
+is true.
 
 ### Logs
 
@@ -702,10 +745,21 @@ database.
 | `unavailable` | 503 | Postgres or storage is down |
 | `shutting_down` | 503 | The API is stopping |
 
+The result is kept for `READINESS_CACHE_SECONDS`, so that many requests don't cause many checks.
+
 The Redis check also has `circuit`, the state of the [circuit breaker](#circuit-breaker).
 
 Redis only makes it `degraded`, because most things work without it, although new uploads
-aren't processed. With a 503, a Redis failure would take the whole API offline.
+aren't processed until it's back. With a 503, a Redis failure would take the whole API offline.
+
+### Slow storage or database
+
+If storage fails or takes too long, the response is a 503. No database connection is kept busy
+while waiting for it, so other requests still work. A deleted document is gone even if its file
+can't be deleted: the error is logged, and the file stays in storage.
+
+Postgres stops queries that take longer than `DB_STATEMENT_TIMEOUT_MS`, or
+`DB_WORKER_STATEMENT_TIMEOUT_MS` in the worker.
 
 ### Stopping
 
@@ -732,9 +786,17 @@ Processing a document may take `OCR_TOTAL_TIMEOUT_SECONDS` longer, see [OCR](#oc
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
 | `LOG_FORMAT` | `console` | Or `json` |
 | `CORS_ORIGINS` | none | Websites that may call the API from a browser, separated by commas |
+| `ENABLE_DOCS` | only in development | Whether the API docs and the demo page can be opened |
+| `READINESS_CACHE_SECONDS` | 3 | How long `/health/ready` keeps its result |
 | `DB_POOL_SIZE` | 5 | Database connections to keep open, per process |
 | `DB_MAX_OVERFLOW` | 10 | Extra connections when it's busy |
 | `DB_POOL_RECYCLE_SECONDS` | 1800 | Replace connections older than this |
+| `DB_POOL_TIMEOUT_SECONDS` | 10 | How long to wait for a free connection |
+| `DB_STATEMENT_TIMEOUT_MS` | 15000 | How long a query of the API may take |
+| `DB_WORKER_STATEMENT_TIMEOUT_MS` | 60000 | The same for the worker and the sweepers |
+| `S3_CONNECT_TIMEOUT_SECONDS` | 3 | For connecting to storage |
+| `S3_READ_TIMEOUT_SECONDS` | 10 | For each pause while waiting for storage |
+| `S3_MAX_ATTEMPTS` | 2 | Attempts per storage request |
 | `SHUTDOWN_GRACE_SECONDS` | 10 | Time limit for the app's cleanup |
 | `CELERY_TASK_SOFT_TIME_LIMIT` | 120 | Seconds until a task is stopped |
 | `CELERY_TASK_TIME_LIMIT` | 150 | Seconds until it's killed |
@@ -778,7 +840,7 @@ aren't sent, and new WebSockets are closed with code 1013. Each state change is 
 Without Redis, requests can't be counted, and most endpoints then have no rate limit: a
 working app matters more. But for logins that would be an invitation to guess passwords, so
 logins and registrations are then counted in the process's memory, with the same
-`AUTH_RATE_LIMIT`. The same goes for public links. With several API processes, each one counts separately, so the real limit
+`AUTH_RATE_LIMIT`. The same goes for failed logins per account and for public links. With several API processes, each one counts separately, so the real limit
 is that many times higher.
 
 ### Sweepers
@@ -789,7 +851,7 @@ should have happened, so two jobs look for lost work there:
 | Job | Finds | Does |
 | --- | --- | --- |
 | `sweep_webhook_deliveries` | Deliveries `pending` for too long, or too late for their retry | Queues them. Marks them as failed if the webhook is inactive or there were too many attempts |
-| `sweep_stuck_documents` | Documents `processing` for too long | Queues them, up to `DOCUMENT_MAX_REQUEUES` times. After that, or if they're too old, marks them as failed |
+| `sweep_stuck_documents` | Documents that a worker started on but didn't finish, or that have waited for a worker for too long | Queues them, up to `DOCUMENT_MAX_REQUEUES` times. After that, or if they were started and are too old, marks them as failed |
 
 **Claiming.** Two sweepers may run at the same time, but mustn't both queue the same row:
 
@@ -797,7 +859,7 @@ should have happened, so two jobs look for lost work there:
    instead of waiting for them.
 2. In the same transaction, the rows are changed so that they don't look lost anymore. For a
    delivery, `next_attempt_at` is set to a time in the future (the "lease"); for a document,
-   `updated_at` is set to now.
+   `started_at` is cleared and `updated_at` is set to now.
 3. Only after the commit are the tasks queued. If the sweeper crashes before that, the rows
    look lost again after some time, and the next sweep finds them.
 
@@ -805,8 +867,15 @@ Normally the worker doesn't send a delivery before its `next_attempt_at`. So the
 the lease to the task, and the worker makes an exception if it matches. A lost task that turns
 up after all doesn't have the lease, so the delivery isn't sent twice.
 
-A third job, `sweep_audit_events`, deletes old events from the [audit log](#audit-log). It needs
-no lease: the rows stay locked until they are gone.
+**Documents.** When a worker starts on a document, it sets `started_at`. Waiting in a long queue
+is normal, so a document only counts as stuck `DOCUMENT_STUCK_SECONDS` after that. One that was
+never started may have lost its task, for example because Redis was down during the upload. It's
+queued again after `DOCUMENT_QUEUE_WAIT_SECONDS`. Setting `started_at` is also a claim: if the same
+task is in the queue twice, the second one does nothing.
+
+Two more jobs delete old rows: `sweep_audit_events` from the [audit log](#audit-log), and
+`sweep_old_webhook_deliveries` from the [webhook deliveries](#settings-for-webhooks). They need no
+lease: the rows stay locked until they are gone.
 
 ### Settings for reliability
 
@@ -819,7 +888,8 @@ no lease: the rows stay locked until they are gone.
 | `SWEEPER_BATCH_SIZE` | 100 | Rows per sweep |
 | `WEBHOOK_PENDING_GRACE_SECONDS` | 120 | Age at which an unsent delivery is lost |
 | `WEBHOOK_LEASE_SECONDS` | 300 | How late a retry must be to be lost, and how long a claim lasts |
-| `DOCUMENT_STUCK_SECONDS` | 900 | Time without change after which a document is stuck |
+| `DOCUMENT_STUCK_SECONDS` | 900 | Time since a worker started after which a document is stuck |
+| `DOCUMENT_QUEUE_WAIT_SECONDS` | 1800 | Time waiting for a worker after which its task is lost |
 | `DOCUMENT_MAX_REQUEUES` | 3 | How often to try a stuck document again |
 | `DOCUMENT_FAIL_AFTER_SECONDS` | 3600 | Age from which a stuck document isn't tried again |
 
@@ -857,7 +927,7 @@ use a firewall to block both ports from outside.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `METRICS_ENABLED` | true | If false, nothing is measured and `/metrics` returns 404 |
-| `METRICS_TOKEN` | none | If set, `/metrics` requires it. Must be set in production |
+| `METRICS_TOKEN` | none | If set, `/metrics` requires it. Must be set in production, with at least 24 characters |
 | `METRICS_WORKER_HOST` | 127.0.0.1 | Address where the worker shows its metrics |
 | `METRICS_WORKER_PORT` | 9101 | Port of the same |
 | `GRAFANA_ADMIN_PASSWORD` | none | Only used when Grafana starts for the first time |

@@ -4,7 +4,17 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Text, false, func
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Text,
+    false,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -17,11 +27,6 @@ if TYPE_CHECKING:  # avoids a circular import at runtime
 
 class Document(Base):
     __tablename__ = "documents"
-    __table_args__ = (
-        CheckConstraint(
-            "status IN ('processing', 'ready', 'failed')", name="ck_documents_status"
-        ),
-    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     owner_id: Mapped[uuid.UUID] = mapped_column(
@@ -37,6 +42,8 @@ class Document(Base):
     ocr_used: Mapped[bool] = mapped_column(default=False, server_default=false())
     # Some scanned pages were not read, because there were too many
     ocr_truncated: Mapped[bool] = mapped_column(default=False, server_default=false())
+    # When a worker began to process it. None while it waits in the queue.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # How often the sweeper has restarted the processing
     requeue_count: Mapped[int] = mapped_column(default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(
@@ -57,3 +64,16 @@ class Document(Base):
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True
     )
     owner: Mapped[User] = relationship(back_populates="documents")
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('processing', 'ready', 'failed')", name="ck_documents_status"
+        ),
+        Index("ix_documents_owner_id_created_at", owner_id, created_at.desc()),
+        Index(
+            "ix_documents_processing",  # for the sweeper
+            status,
+            updated_at,
+            postgresql_where=text("status = 'processing'"),
+        ),
+    )

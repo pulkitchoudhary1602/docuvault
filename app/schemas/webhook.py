@@ -4,6 +4,8 @@ from typing import Annotated, Any, Literal, get_args
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
+from app.schemas.text import SafeText
+
 EventType = Literal["document.processed", "document.shared", "document.share_revoked"]
 DeliveryStatus = Literal["pending", "success", "failed"]
 
@@ -12,7 +14,7 @@ def remove_duplicates(events: list[EventType]) -> list[EventType]:
     return list(dict.fromkeys(events))
 
 
-Url = Annotated[str, Field(min_length=1, max_length=2048)]
+Url = Annotated[SafeText, Field(min_length=1, max_length=2048)]
 Events = Annotated[
     list[EventType], Field(min_length=1), AfterValidator(remove_duplicates)
 ]

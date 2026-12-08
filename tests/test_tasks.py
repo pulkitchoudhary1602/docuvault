@@ -1,6 +1,8 @@
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
+from botocore.exceptions import ClientError
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import func, select
 
@@ -132,8 +134,9 @@ def test_reprocessing_replaces_old_pages(
     assert len(get_pages(document_id)) == 2
     with db_sessionmaker.begin() as db:
         document = db.get(Document, document_id)
-        document.status = "failed"
+        document.status = "processing"
         document.error_message = "old error"
+        document.started_at = None
 
     monkeypatch.setattr(settings, "TXT_PAGE_CHARS", 100)
     process_document(str(document_id))
@@ -274,3 +277,111 @@ def test_time_limit_marks_document_failed(
     assert document.status == "failed"
     assert document.error_message == "Processing took too long"
     assert len(bus.published) == 1
+
+
+# --- Claiming ---
+
+
+def set_document(db_sessionmaker, document_id, **values):
+    with db_sessionmaker.begin() as db:
+        for name, value in values.items():
+            setattr(db.get(Document, document_id), name, value)
+
+
+def seconds_ago(seconds):
+    return datetime.now(timezone.utc) - timedelta(seconds=seconds)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"status": "failed"},
+        {"status": "ready"},
+        {"status": "failed", "started_at": 5000},
+        {"started_at": 800},
+    ],
+    ids=["failed", "ready", "failed long ago", "being processed"],
+)
+def test_duplicate_task_does_nothing(
+    add_document, get_document, db_sessionmaker, monkeypatch, storage, bus, values
+):
+    document_id = add_document(b"hello")
+    if "started_at" in values:
+        values = {**values, "started_at": seconds_ago(values["started_at"])}
+    set_document(db_sessionmaker, document_id, **values)
+    attempts = break_download(monkeypatch, storage, ConnectionError())
+
+    process_document(str(document_id))
+
+    assert attempts == bus.published == []
+    assert get_document(document_id).status == values.get("status", "processing")
+
+
+def test_stuck_document_can_be_claimed(add_document, get_document, db_sessionmaker):
+    document_id = add_document(b"hello")
+    set_document(db_sessionmaker, document_id, started_at=seconds_ago(910))
+
+    process_document(str(document_id))
+
+    document = get_document(document_id)
+    assert document.status == "ready"
+    assert document.started_at.replace(tzinfo=timezone.utc) > seconds_ago(60)
+
+
+def test_only_the_retry_has_the_claim(add_document):
+    document_id = add_document(b"hello")
+    job = tasks.claim_document(document_id)
+
+    assert tasks.claim_document(document_id) is None
+    assert tasks.claim_document(document_id, seconds_ago(1)) is None
+    assert tasks.claim_document(document_id, job.started_at) is not None
+    assert tasks.claim_document(document_id, job.started_at) is None
+
+
+def test_document_that_failed_meanwhile_stays_failed(
+    add_document, get_document, get_pages, db_sessionmaker, monkeypatch
+):
+    document_id = add_document(b"hello")
+    original = tasks.extract
+
+    def extract(*args):
+        set_document(db_sessionmaker, document_id, status="failed")
+        return original(*args)
+
+    monkeypatch.setattr(tasks, "extract", extract)
+
+    process_document(str(document_id))
+
+    assert get_document(document_id).status == "failed"
+    assert get_pages(document_id) == []
+
+
+# --- Storage errors ---
+
+
+def client_error(code, status):
+    response = {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}
+    return ClientError(response, "GetObject")
+
+
+@pytest.mark.parametrize(
+    ("error", "message", "attempt_count"),
+    [
+        (client_error("NoSuchKey", 404), "The file is missing from storage", 1),
+        (client_error("AccessDenied", 403), "Storage refused access to the file", 1),
+        (client_error("RequestTimeout", 400), "Storage or database unavailable", 4),
+        (client_error("SlowDown", 503), "Storage or database unavailable", 4),
+        (client_error("InternalError", 500), "Storage or database unavailable", 4),
+    ],
+)
+def test_storage_errors(
+    add_document, get_document, monkeypatch, storage, error, message, attempt_count
+):
+    document_id = add_document(b"hello")
+    attempts = break_download(monkeypatch, storage, error)
+
+    process_document.apply(args=[str(document_id)])
+
+    assert len(attempts) == attempt_count
+    document = get_document(document_id)
+    assert (document.status, document.error_message) == ("failed", message)

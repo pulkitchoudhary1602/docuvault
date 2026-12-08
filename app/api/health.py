@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Literal
 
@@ -11,6 +11,7 @@ from redis import Redis
 from sqlalchemy import text
 
 from app.core.circuit_breaker import CircuitOpenError, State
+from app.core.config import settings
 from app.core.redis import get_redis, get_redis_breaker
 from app.db.session import engine
 from app.services.storage import StorageService, get_storage
@@ -36,6 +37,25 @@ class Readiness(BaseModel):
     checks: dict[str, CheckResult]
 
 
+class ReadinessCache:
+    """Remembers the result, so that many requests can't keep the services busy."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._expires_at = 0.0
+        self._result: Readiness | None = None
+
+    async def get(self, check: Callable[[], Awaitable[Readiness]]) -> Readiness:
+        async with self._lock:  # simultaneous requests wait for the same check
+            if self._result is None or time.monotonic() >= self._expires_at:
+                self._result = await check()
+                self._expires_at = time.monotonic() + settings.READINESS_CACHE_SECONDS
+            return self._result
+
+
+readiness_cache = ReadinessCache()
+
+
 @router.get("/health")
 async def health():
     """Liveness: is the process running? Must not depend on anything else."""
@@ -59,6 +79,13 @@ async def ready(
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return Readiness(status="shutting_down", checks={})
 
+    readiness = await readiness_cache.get(lambda: check_services(redis, storage))
+    if readiness.status == "unavailable":
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return readiness
+
+
+async def check_services(redis: Redis, storage: StorageService) -> Readiness:
     postgres_result, redis_result, storage_result = await asyncio.gather(
         run_check("postgres", ping_postgres),
         # If the circuit is open, this fails without calling Redis.
@@ -68,7 +95,6 @@ async def ready(
     redis_result.circuit = get_redis_breaker().state
     if "down" in (postgres_result.status, storage_result.status):
         overall = "unavailable"
-        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     elif redis_result.status == "down":
         overall = "degraded"  # the app works without Redis, so keep it running
     else:

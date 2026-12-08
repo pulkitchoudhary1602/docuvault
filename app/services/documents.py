@@ -16,7 +16,12 @@ from app.services.access import DocumentNotFoundError
 from app.services.cache import bump_document_audience
 from app.services.events import emit_to_all
 from app.services.extraction import DOCX, PDF, TXT
-from app.services.notifications import DOCUMENT_DELETED, DOCUMENT_RENAMED, EventBus
+from app.services.notifications import (
+    DOCUMENT_DELETED,
+    DOCUMENT_PROCESSED,
+    DOCUMENT_RENAMED,
+    EventBus,
+)
 from app.services.storage import StorageService
 from app.tasks.documents import process_document
 
@@ -27,11 +32,22 @@ ALLOWED_TYPES = {
     ".txt": TXT,
     ".docx": DOCX,
 }
+# What files of these types start with. Text files can start with anything.
+SIGNATURES = {PDF: b"%PDF-", DOCX: b"PK\x03\x04"}
+
 MAX_STEM_BYTES = 150  # storage servers limit each part of a key to 255 bytes
 
 
 class UnsupportedFileTypeError(Exception):
     """The file is not one of the allowed types."""
+
+
+class WrongSignatureError(Exception):
+    """The file's content is not what its type says."""
+
+
+class DocumentNotFailedError(Exception):
+    """Only documents whose processing failed can be processed again."""
 
 
 class EmptyFileError(Exception):
@@ -66,6 +82,14 @@ def check_file_type(filename: str, content_type: str | None) -> str:
     return expected
 
 
+def check_signature(fileobj: BinaryIO, content_type: str) -> None:
+    signature = SIGNATURES.get(content_type, b"")
+    start = fileobj.read(len(signature))
+    fileobj.seek(0)
+    if start != signature:
+        raise WrongSignatureError
+
+
 def create_document(
     db: Session,
     storage: StorageService,
@@ -81,14 +105,17 @@ def create_document(
         raise EmptyFileError
     if size_bytes > settings.MAX_UPLOAD_MB * 1024 * 1024:
         raise FileTooLargeError
+    check_signature(fileobj, content_type)
 
-    document_id = uuid.uuid4()
-    key = f"{owner.id}/{document_id}/{filename}"
+    owner_id, document_id = owner.id, uuid.uuid4()
+    key = f"{owner_id}/{document_id}/{filename}"
+    # Give back the database connection. Storage may be slow, and others need it.
+    db.rollback()
     storage.upload(fileobj, key, content_type)
 
     document = Document(
         id=document_id,
-        owner_id=owner.id,
+        owner_id=owner_id,
         filename=filename,
         content_type=content_type,
         size_bytes=size_bytes,
@@ -102,29 +129,56 @@ def create_document(
     except Exception:
         # Don't leave a file behind that no row points to.
         db.rollback()
-        storage.delete(key)
+        delete_file(storage, document_id, key)
         raise
     db.refresh(document)
-    enqueue_processing(db, document)
+    enqueue_processing(document_id)
     return document
 
 
-def enqueue_processing(db: Session, document: Document) -> None:
+def delete_file(storage: StorageService, document_id: uuid.UUID, key: str) -> None:
+    """Never raises: a file without a document only wastes space."""
+    try:
+        storage.delete(key)
+    except Exception:
+        logger.exception("Document %s: could not delete the file", document_id)
+
+
+def enqueue_processing(document_id: uuid.UUID) -> None:
     """Ask the background worker to extract the document's text."""
     try:
-        process_document.delay(str(document.id))
+        process_document.delay(str(document_id))
     except Exception:  # Redis is down
-        logger.exception("Document %s: could not queue processing", document.id)
-        document.status = "failed"
-        document.error_message = "could not queue processing"
-        audit.record(
-            db,
-            Action.DOCUMENT_FAILED,
-            document,
-            details={"reason": document.error_message},
-        )
+        # The document stays in "processing", and the sweeper queues it later.
+        logger.exception("Document %s: could not queue processing", document_id)
+
+
+def reprocess_document(
+    db: Session, redis: Redis, bus: EventBus, document: Document, actor: User
+) -> None:
+    """Process a failed document again."""
+    lock_document(db, document)
+    if document.status != "failed":
+        raise DocumentNotFailedError
+    document_id = document.id
+    with bump_document_audience(db, redis, document) as audience:
+        document.status = "processing"
+        document.error_message = None
+        document.started_at = None
+        document.requeue_count = 0
+        audit.record(db, Action.DOCUMENT_REPROCESS_REQUESTED, document, actor=actor)
+        data = {
+            "document_id": str(document_id),
+            "filename": document.filename,
+            "status": document.status,
+            "page_count": document.page_count,
+            "error_message": None,
+        }
         db.commit()
-        db.refresh(document)
+    # Before queueing, or the event about the result could come first.
+    emit_to_all(db, bus, audience, DOCUMENT_PROCESSED, data)
+    db.refresh(document)
+    enqueue_processing(document_id)
 
 
 def list_documents(
@@ -210,11 +264,12 @@ def delete_document(
     actor: User,
 ) -> None:
     lock_document(db, document)
-    data = {"document_id": str(document.id), "filename": document.filename}
+    document_id, key = document.id, document.storage_key
+    data = {"document_id": str(document_id), "filename": document.filename}
     with bump_document_audience(db, redis, document) as audience:
         audit.record(db, Action.DOCUMENT_DELETED, document, actor=actor)
-        # File first: if the row delete then fails, the request can be retried.
-        storage.delete(document.storage_key)
         db.delete(document)
         db.commit()
     emit_to_all(db, bus, audience, DOCUMENT_DELETED, data)
+    # Last, because storage may be slow, and nothing must be locked meanwhile.
+    delete_file(storage, document_id, key)

@@ -63,12 +63,16 @@ None.
 
 ### M1. Production validation accepts unsafe settings
 
+**Fixed:** production refuses all of these, with one placeholder list and minimum lengths for all secrets.
+
 - **Location:** `app/core/config.py:164-190`
 - **Problem:** These pass with `APP_ENV=production`: `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`, `RATE_LIMIT_ENABLED=false`, a `METRICS_TOKEN` of one character or a placeholder, an empty `POSTGRES_PASSWORD` or `S3_SECRET_KEY`, and any `S3_ACCESS_KEY` and `ALGORITHM`. Placeholders are only recognized for the passwords if they start with `changeme`.
 - **Impact:** A development `.env` used in production can turn off all SSRF protection or all rate limits.
 - **Fix:** Reject these values, and use `PLACEHOLDERS` and a minimum length for all secrets. Restrict `ALGORITHM` to HS256, HS384 and HS512.
 
 ### M2. A long queue makes the sweeper fail documents that are fine
+
+**Fixed:** added `started_at`, which the task sets when it claims the document. Waiting documents are only queued again after `DOCUMENT_QUEUE_WAIT_SECONDS`.
 
 - **Location:** `app/tasks/sweepers.py:131-158`, `app/tasks/documents.py:102`
 - **Problem:** Waiting in the queue counts as being stuck. After 15 minutes a waiting document is queued again (up to 3 times). Once it is an hour old, it becomes "processing timed out". `extract_and_save` only skips `ready` documents, so each duplicate of a *failed* document does all the work again.
@@ -77,12 +81,16 @@ None.
 
 ### M3. An upload while Redis is down fails for good
 
+**Fixed:** the document stays `processing`, and the sweeper queues it. Added `POST /documents/{id}/reprocess`.
+
 - **Location:** `app/services/documents.py:112-127`
 - **Problem:** If the task can't be queued, the document is marked `failed`, although the sweeper would recover it if it stayed `processing`. There's no endpoint to process it again. If queueing worked but still raised an error, this can also overwrite `ready`. No event is sent.
 - **Impact:** A short Redis outage forces users to delete their files and upload them again.
 - **Fix:** Leave the document as `processing` and only log the error.
 
 ### M4. Slow storage can make the whole API unavailable
+
+**Fixed:** short storage timeouts, 503 for storage errors, no transaction during storage calls, and a `statement_timeout`.
 
 - **Location:** `app/services/storage.py:23-33`, `app/services/documents.py:87` and `:217`, `app/db/session.py:8-16`
 - **Problem:** The S3 client uses boto3's defaults (60 s timeouts and several attempts). Meanwhile the request keeps a database connection, and a delete also keeps the row lock. Errors become a generic 500. Postgres has no `statement_timeout` (checked: 0).
@@ -91,6 +99,8 @@ None.
 
 ### M5. Sharing reveals who has an account, and can be used for spam
 
+**Fixed:** sharing has a rate limit per user, and sharing again without a change does nothing.
+
 - **Location:** `app/services/shares.py:78-80` and `:121`; `POST /documents/{id}/shares`
 - **Problem:** An unknown email gives a 404, and there's no rate limit. Sharing again with the same permission sends another event and webhook every time.
 - **Impact:** A user can test any number of emails, and flood another user with notifications.
@@ -98,12 +108,16 @@ None.
 
 ### M6. Webhook tests and redeliveries are not limited
 
+**Fixed:** both have a rate limit, the offset is capped, and a sweeper deletes old deliveries.
+
 - **Location:** `app/api/webhooks.py:119` and `:148`
 - **Problem:** Neither endpoint has a rate limit. Rows in `webhook_deliveries` are never deleted.
 - **Impact:** A user can make DocuVault flood any public HTTPS server, and fill the queue and the database.
 - **Fix:** Add rate limits. Delete old deliveries in a sweeper, like audit events.
 
 ### M7. Login attempts are only limited per IP address
+
+**Fixed:** failed logins are also counted per account, by a hash of the email.
 
 - **Location:** `app/api/auth.py`, `login`
 - **Problem:** There's no limit per account.
@@ -126,6 +140,8 @@ None.
 
 ### M10. Queries that run all the time have no index
 
+**Fixed:** added in the migration `f2b86d05ce14`.
+
 - **Location:** `app/models`, `alembic/versions`
 - **Problem:** Checked in a freshly migrated database. Missing:
   - `documents(status, updated_at)`: sweeper, and the `documents_in_status` metric
@@ -141,12 +157,16 @@ None.
 
 ### L1. Some invalid input gives a 500
 
+**Fixed:** such text and offsets above 100000 give a 422.
+
 - **Location:** `app/api/auth.py` (login, register), `app/api/documents.py:58` (`Offset`), `app/api/webhooks.py:137`
 - **Problem:** Reproduced: a NUL character in the login username, a lone surrogate (`\ud800`) in the registration password, and `offset=99999999999999999999` for `/documents`, `/documents/shared-with-me` and `/activity`. The webhook delivery list has the same unlimited offset.
 - **Impact:** Noise in the logs and error alerts. No data is exposed.
 - **Fix:** Limit `offset` (search already does), and validate these strings.
 
 ### L2. Permanent errors are treated as temporary
+
+**Fixed:** neither is retried, and each has its own message.
 
 - **Location:** `app/tasks/documents.py:30-38`
 - **Problem:** Reproduced: a page with more than 1 MB of different words makes Postgres raise "string is too long for tsvector", an `OperationalError`. It's retried 3 times and then shown as "Storage or database unavailable". A missing file or denied access in storage (`ClientError`) is also retried.
@@ -176,6 +196,8 @@ None.
 
 ### L6. File contents are not checked on upload
 
+**Fixed:** uploads that don't start like a PDF or DOCX file give a 415.
+
 - **Location:** `app/services/documents.py:59-66`
 - **Problem:** Only the extension and the type sent by the client are compared.
 - **Impact:** Small, because downloads are sent as attachments. Wrong files only fail later.
@@ -197,12 +219,16 @@ None.
 
 ### L9. Validation errors repeat the password
 
+**Fixed:** 422 responses no longer contain the values.
+
 - **Location:** FastAPI's default 422 response
 - **Problem:** Reproduced: registering with a password that is too short returns it in `input`.
 - **Impact:** It only goes back to the sender, but tools that record responses would store it.
 - **Fix:** A handler that removes `input`.
 
 ### L10. Production exposes more than it needs to
+
+**Fixed:** the pages are off in production, and the readiness result is cached. The headers are left to the reverse proxy.
 
 - **Location:** `app/main.py:22` and `:36`, `app/core/middleware.py`, `app/api/health.py`
 - **Problem:** `/docs`, `/redoc`, `/openapi.json` and `/demo` are public. `/health/ready` is public and checks several services on each call. There's no HSTS or CSP header.
@@ -225,6 +251,8 @@ None.
 
 ### L13. README doesn't match the code in places
 
+**Fixed:** updated.
+
 - **Location:** `README.md`
 - **Problem:**
   - Line 331: `document.processed` also records `method`, `ocr_pages` and `truncated`.
@@ -236,6 +264,8 @@ None.
 - **Fix:** Update these places.
 
 ### L14. Dead and duplicated code
+
+**Fixed:** removed in the backend. `getDocument` in the frontend is unchanged.
 
 - **Location:** `app/api/deps.py:37` (`require_admin`), `frontend/src/api/documents.ts:21` (`getDocument`), `app/api/webhooks.py` and `app/api/documents.py` (both define `CurrentUser` and `Db`)
 - **Problem:** The first two are unused in the application, and the aliases are duplicated.

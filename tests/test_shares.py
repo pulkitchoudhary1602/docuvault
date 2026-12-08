@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 import pytest
 from sqlalchemy import func, select
 
-from app.models import DocumentShare, User
+from app.core.config import settings
+from app.models import AuditEvent, DocumentShare, User
 from app.services.documents import new_display_name
 
 PASSWORD = "correct-password"
@@ -299,3 +300,41 @@ def test_rename_to_invalid_name(client, users, document, filename, code):
     )
 
     assert response.status_code == code
+
+
+def test_sharing_again_with_the_same_permission_does_nothing(
+    client, users, document, bus, redis_client, db_sessionmaker
+):
+    def count_events():
+        with db_sessionmaker() as db:
+            return db.scalar(select(func.count()).select_from(AuditEvent))
+
+    bus.published.clear()
+    before = count_events()
+    versions = {key: redis_client.get(key) for key in redis_client.keys("search_version:*")}
+
+    response = share(client, users["owner"], document, "view@example.com", "view")
+
+    assert response.status_code == 200
+    assert response.json()["permission"] == "view"
+    assert bus.published == []
+    assert count_events() == before
+    assert versions == {k: redis_client.get(k) for k in redis_client.keys("search_version:*")}
+
+    share(client, users["owner"], document, "view@example.com", "edit")
+    assert len(bus.published) == 1
+    assert count_events() == before + 1
+
+
+def test_share_rate_limit(client, users, document, monkeypatch, redis_client):
+    redis_client.flushall()
+    monkeypatch.setattr(settings, "SHARE_RATE_LIMIT", 2)
+
+    codes = [
+        share(client, users["owner"], document, "nobody@example.com").status_code
+        for _ in range(3)
+    ]
+
+    assert codes == [404, 404, 429]
+    # Others have their own limit.
+    assert share(client, users["edit"], document, "nobody@example.com").status_code == 403

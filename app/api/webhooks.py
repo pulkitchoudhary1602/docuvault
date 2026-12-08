@@ -1,14 +1,12 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.api.deps import get_current_user
+from app.api.deps import CurrentUser, Db, Limit, Offset
 from app.core.config import settings
 from app.core.rate_limit import rate_limit
-from app.db.session import get_db
-from app.models import User, WebhookDelivery, WebhookEndpoint
+from app.models import WebhookDelivery, WebhookEndpoint
 from app.schemas.webhook import (
     DeliveryDetail,
     DeliveryList,
@@ -25,8 +23,10 @@ from app.services.webhooks import InvalidWebhookUrlError
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
-CurrentUser = Annotated[User, Depends(get_current_user)]
-Db = Annotated[Session, Depends(get_db)]
+# Shared by the two endpoints that send something
+send_limit = Depends(
+    rate_limit("webhook_send", "WEBHOOK_SEND_RATE_LIMIT", per_user=True)
+)
 
 
 def get_own_endpoint(
@@ -120,6 +120,7 @@ def rotate_secret(endpoint: Endpoint, db: Db):
     "/{webhook_id}/test",
     response_model=DeliveryQueued,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[send_limit],
 )
 def send_test_event(endpoint: Endpoint, db: Db):
     try:
@@ -133,8 +134,8 @@ def list_deliveries(
     endpoint: Endpoint,
     db: Db,
     status: DeliveryStatus | None = None,
-    limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Limit = 20,
+    offset: Offset = 0,
 ):
     items, total = service.list_deliveries(db, endpoint.id, status, limit, offset)
     return {"items": items, "total": total, "limit": limit, "offset": offset}
@@ -149,6 +150,7 @@ def get_delivery(delivery: Delivery):
     "/{webhook_id}/deliveries/{delivery_id}/redeliver",
     response_model=DeliveryRead,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[send_limit],
 )
 def redeliver(endpoint: Endpoint, delivery: Delivery, db: Db):
     try:

@@ -369,7 +369,7 @@ def test_documents(process, scrape):
     scraped = scrape()
     assert scraped("documents_processed_total", outcome="ready", method="text") == 2
     assert scraped("documents_processed_total", outcome="failed", method="text") == 1
-    assert scraped("document_processing_duration_seconds_count", method="text") == 4
+    assert scraped("document_processing_duration_seconds_count", method="text") == 3
     assert scraped("document_processing_duration_seconds_sum") > 0
     assert scraped("ocr_pages_total") == 0
     buckets = scraped.labels("document_processing_duration_seconds_bucket", "le")
@@ -617,7 +617,7 @@ def test_production_requires_token(token):
         validate_production_settings(unsafe)
 
     validate_production_settings(unsafe.model_copy(update={"METRICS_ENABLED": False}))
-    validate_production_settings(unsafe.model_copy(update={"METRICS_TOKEN": "x"}))
+    validate_production_settings(unsafe.model_copy(update={"METRICS_TOKEN": "k9" * 12}))
     validate_production_settings(unsafe.model_copy(update={"APP_ENV": "development"}))
 
 

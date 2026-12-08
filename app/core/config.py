@@ -15,6 +15,10 @@ def to_upper(value: object) -> object:
     return value.upper() if isinstance(value, str) else value
 
 
+def empty_to_none(value: object) -> object:
+    return None if value == "" else value
+
+
 class Settings(BaseSettings):
     """App settings. Real environment variables win over .env, which wins over these defaults."""
 
@@ -35,6 +39,9 @@ class Settings(BaseSettings):
     # Websites that may call the API from a browser, separated by commas.
     # NoDecode: otherwise pydantic would expect JSON.
     CORS_ORIGINS: Annotated[list[str], NoDecode, BeforeValidator(split_commas)] = []
+    # /docs, /redoc, /openapi.json and /demo. None: only in development
+    ENABLE_DOCS: Annotated[bool | None, BeforeValidator(empty_to_none)] = None
+    READINESS_CACHE_SECONDS: float = Field(default=3, ge=0)
     MAX_REQUEST_BODY_BYTES: int = Field(default=1024 * 1024, gt=0)  # except uploads
     SHUTDOWN_GRACE_SECONDS: float = Field(default=10, gt=0)
 
@@ -45,6 +52,10 @@ class Settings(BaseSettings):
     POSTGRES_PORT: int = 5433
     DB_POOL_SIZE: int = Field(default=5, gt=0)  # connections to keep open
     DB_MAX_OVERFLOW: int = Field(default=10, ge=0)  # extra ones when it's busy
+    DB_POOL_TIMEOUT_SECONDS: float = Field(default=10, gt=0)  # waiting for one
+    # How long a query may take
+    DB_STATEMENT_TIMEOUT_MS: int = Field(default=15000, gt=0)
+    DB_WORKER_STATEMENT_TIMEOUT_MS: int = Field(default=60000, gt=0)
     DB_POOL_RECYCLE_SECONDS: int = Field(default=1800, gt=0)  # replace older ones
 
     SECRET_KEY: str  # no default: the app refuses to start without it
@@ -56,6 +67,9 @@ class Settings(BaseSettings):
     S3_ENDPOINT_URL: str = "http://localhost:9010"
     S3_BUCKET: str = "docuvault"
     S3_REGION: str = "us-east-1"
+    S3_CONNECT_TIMEOUT_SECONDS: float = Field(default=3, gt=0)
+    S3_READ_TIMEOUT_SECONDS: float = Field(default=10, gt=0)  # waiting for more data
+    S3_MAX_ATTEMPTS: int = Field(default=2, gt=0)
     MAX_UPLOAD_MB: int = 20
 
     REDIS_URL: str = "redis://localhost:6380/0"
@@ -96,10 +110,17 @@ class Settings(BaseSettings):
     UPLOAD_RATE_LIMIT: int = Field(default=10, gt=0)
     SEARCH_RATE_LIMIT: int = Field(default=30, gt=0)
     AUTH_RATE_LIMIT: int = Field(default=10, gt=0)
+    REPROCESS_RATE_LIMIT: int = Field(default=10, gt=0)
+    SHARE_RATE_LIMIT: int = Field(default=30, gt=0)
     WEBHOOK_RATE_LIMIT: int = Field(default=10, gt=0)
+    WEBHOOK_SEND_RATE_LIMIT: int = Field(default=10, gt=0)  # test and redeliver
     ACTIVITY_RATE_LIMIT: int = Field(default=60, gt=0)
     PUBLIC_LINK_RATE_LIMIT: int = Field(default=60, gt=0)
     PUBLIC_LINK_FAILURE_LIMIT: int = Field(default=10, gt=0)  # wrong links
+
+    # Failed logins per account, whatever the IP address. This has its own window.
+    LOGIN_ACCOUNT_MAX_FAILURES: int = Field(default=10, gt=0)
+    LOGIN_ACCOUNT_WINDOW_SECONDS: int = Field(default=900, gt=0)
 
     WEBHOOK_CONNECT_TIMEOUT_SECONDS: float = Field(default=3, gt=0)
     WEBHOOK_TIMEOUT_SECONDS: float = Field(default=5, gt=0)  # waiting for more data
@@ -114,6 +135,7 @@ class Settings(BaseSettings):
     WEBHOOK_MAX_ENDPOINTS_PER_USER: int = Field(default=5, gt=0)
     # Only for development: lets webhooks reach localhost, also without https
     WEBHOOK_ALLOW_PRIVATE_NETWORKS: bool = False
+    WEBHOOK_DELIVERY_RETENTION_DAYS: int = Field(default=30, ge=0, le=36500)  # 0: forever
     WEBHOOK_SIGNATURE_TOLERANCE_SECONDS: int = Field(default=300, gt=0)
 
     # Sweepers: periodic jobs that pick up lost work
@@ -123,7 +145,10 @@ class Settings(BaseSettings):
     WEBHOOK_PENDING_GRACE_SECONDS: int = Field(default=120, gt=0)
     # How long a claimed delivery is reserved, and how late a retry counts as lost
     WEBHOOK_LEASE_SECONDS: int = Field(default=300, gt=0)
+    # Counted from when a worker started on the document
     DOCUMENT_STUCK_SECONDS: int = Field(default=900, gt=0)
+    # After waiting this long for a worker, the task counts as lost
+    DOCUMENT_QUEUE_WAIT_SECONDS: int = Field(default=1800, gt=0)
     DOCUMENT_MAX_REQUEUES: int = Field(default=3, ge=0)
     DOCUMENT_FAIL_AFTER_SECONDS: int = Field(default=3600, gt=0)
     METRICS_ENABLED: bool = True
@@ -139,6 +164,12 @@ class Settings(BaseSettings):
         if problem:
             raise ValueError(problem)
         return self
+
+    @property
+    def docs_enabled(self) -> bool:
+        if self.ENABLE_DOCS is None:
+            return self.APP_ENV != "production"
+        return self.ENABLE_DOCS
 
     @property
     def DATABASE_URL(self) -> str:
@@ -176,7 +207,31 @@ class InsecureSettingsError(Exception):
     """The settings are not safe for production."""
 
 
-PLACEHOLDERS = ("changeme", "change-me", "replace-me", "secret", "your-", "placeholder")
+# A secret must not contain any of these, in upper or lower case.
+PLACEHOLDERS = (
+    "changeme", "change-me", "change_me", "replace-me", "replace_me", "replaceme",
+    "password", "secret", "example", "placeholder", "your-", "your_", "<", "todo",
+    "minioadmin", "rustfsadmin",
+)
+
+MIN_SECRET_LENGTHS = {
+    "SECRET_KEY": 32,
+    "POSTGRES_PASSWORD": 12,
+    "S3_ACCESS_KEY": 8,
+    "S3_SECRET_KEY": 12,
+    "METRICS_TOKEN": 24,
+}
+
+ALLOWED_ALGORITHMS = ("HS256", "HS384", "HS512")
+
+
+def find_secret_problem(name: str, value: str) -> str | None:
+    minimum = MIN_SECRET_LENGTHS[name]
+    if len(value.strip()) < minimum:
+        return f"{name} must have at least {minimum} characters"
+    if any(word in value.lower() for word in PLACEHOLDERS):
+        return f"{name} looks like a placeholder"
+    return None
 
 
 def validate_production_settings(settings: Settings) -> None:
@@ -187,18 +242,20 @@ def validate_production_settings(settings: Settings) -> None:
     if settings.APP_ENV != "production":
         return
     problems = []
-    if len(settings.SECRET_KEY) < 32:
-        problems.append("SECRET_KEY must have at least 32 characters")
-    elif any(word in settings.SECRET_KEY.lower() for word in PLACEHOLDERS):
-        problems.append("SECRET_KEY looks like a placeholder")
+    for name in MIN_SECRET_LENGTHS:
+        if name == "METRICS_TOKEN" and not settings.METRICS_ENABLED:
+            continue
+        problem = find_secret_problem(name, getattr(settings, name) or "")
+        if problem:
+            problems.append(problem)
+    if settings.ALGORITHM not in ALLOWED_ALGORITHMS:
+        problems.append("ALGORITHM must be " + " or ".join(ALLOWED_ALGORITHMS))
     if settings.DEBUG:
         problems.append("DEBUG must be false")
-    for name in ("POSTGRES_PASSWORD", "S3_SECRET_KEY"):
-        # startswith: .env.example also has "changeme-storage"
-        if getattr(settings, name).lower().startswith("changeme"):
-            problems.append(f"{name} must not be the default")
-    if settings.METRICS_ENABLED and not (settings.METRICS_TOKEN or "").strip():
-        problems.append("METRICS_TOKEN must be set, or METRICS_ENABLED must be false")
+    if settings.WEBHOOK_ALLOW_PRIVATE_NETWORKS:
+        problems.append("WEBHOOK_ALLOW_PRIVATE_NETWORKS must be false")
+    if not settings.RATE_LIMIT_ENABLED:
+        problems.append("RATE_LIMIT_ENABLED must be true")
     timeout_problem = find_timeout_problem(settings)
     if timeout_problem:
         problems.append(timeout_problem)

@@ -2,11 +2,17 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
+from boto3.exceptions import S3UploadFailedError
+from botocore.exceptions import ClientError, ConnectTimeoutError, ReadTimeoutError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models import Document, DocumentPage
+from app.db.session import get_db
+from app.main import app
+from app.models import AuditEvent, Document, DocumentPage
 from app.services.documents import clean_filename
+from app.services.storage import StorageService
 from app.tasks.documents import process_document
 
 PASSWORD = "correct-password"
@@ -62,8 +68,8 @@ def test_upload_when_queue_is_down(client, alice, storage, monkeypatch):
     response = upload(client, alice)
 
     assert response.status_code == 201
-    assert response.json()["status"] == "failed"
-    assert response.json()["error_message"] == "could not queue processing"
+    assert response.json()["status"] == "processing"  # the sweeper will queue it
+    assert response.json()["error_message"] is None
     assert len(storage.files) == 1
 
 
@@ -87,7 +93,7 @@ def test_upload_bad_type(client, alice, storage, name, content_type):
 
 
 def test_upload_type_check_ignores_case(client, alice):
-    response = upload(client, alice, name="REPORT.PDF", content_type="Application/PDF")
+    response = upload(client, alice, "REPORT.PDF", b"%PDF-1.4", "Application/PDF")
 
     assert response.status_code == 201
     assert response.json()["content_type"] == "application/pdf"
@@ -218,3 +224,205 @@ def test_delete_removes_row_and_file(client, alice, storage):
     assert storage.files == {}
     assert client.get(url, headers=alice).status_code == 404
     assert client.get("/documents", headers=alice).json()["total"] == 0
+
+
+# --- File signatures ---
+
+DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+@pytest.mark.parametrize(
+    ("name", "content_type", "content", "code"),
+    [
+        ("a.pdf", "application/pdf", b"%PDF-1.7 ...", 201),
+        ("a.pdf", "application/pdf", b"hello", 415),
+        ("a.pdf", "application/pdf", b"%PD", 415),
+        ("a.pdf", "application/pdf", b"PK\x03\x04", 415),
+        ("a.docx", DOCX_TYPE, b"PK\x03\x04...", 201),
+        ("a.docx", DOCX_TYPE, b"%PDF-1.7", 415),
+        ("a.txt", "text/plain", b"%PDF-1.7", 201),
+    ],
+)
+def test_signature(client, alice, storage, name, content_type, content, code):
+    response = upload(client, alice, name, content, content_type)
+
+    assert response.status_code == code
+    if code == 201:
+        assert list(storage.files.values()) == [content]  # all of it
+    else:
+        assert response.json() == {"detail": "The file's content doesn't match its type"}
+        assert storage.files == {}
+
+
+# --- Storage problems ---
+
+STORAGE_ERRORS = [
+    ConnectTimeoutError(endpoint_url="http://storage-host"),
+    ReadTimeoutError(endpoint_url="http://storage-host"),
+    ClientError({"Error": {"Code": "AccessDenied"}}, "PutObject"),
+    S3UploadFailedError("storage-host"),
+]
+
+
+@pytest.mark.parametrize("error", STORAGE_ERRORS, ids=lambda e: type(e).__name__)
+def test_upload_when_storage_is_down(client, alice, storage, monkeypatch, error):
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(storage, "upload", fail)
+
+    response = upload(client, alice)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "File storage is unavailable, try again later"}
+    assert response.headers["X-Request-ID"]
+    assert client.get("/documents", headers=alice).json()["total"] == 0
+
+
+def test_delete_when_storage_is_down(client, alice, storage, monkeypatch, caplog):
+    def fail(key):
+        raise STORAGE_ERRORS[0]
+
+    url = f"/documents/{upload(client, alice).json()['id']}"
+    monkeypatch.setattr(storage, "delete", fail)
+
+    assert client.delete(url, headers=alice).status_code == 204
+    assert client.get(url, headers=alice).status_code == 404
+    assert "could not delete the file" in caplog.text
+
+
+def test_failed_cleanup_does_not_hide_the_error(
+    client, alice, storage, monkeypatch, caplog
+):
+    def failing_commit(self):
+        raise RuntimeError("database is down")
+
+    def fail(key):
+        raise STORAGE_ERRORS[0]
+
+    monkeypatch.setattr(Session, "commit", failing_commit)
+    monkeypatch.setattr(storage, "delete", fail)
+
+    assert upload(client, alice).status_code == 500  # not 503
+    assert "database is down" in caplog.text
+
+
+def test_no_transaction_during_storage_calls(
+    client, alice, storage, monkeypatch, db_sessionmaker
+):
+    sessions, in_transaction = [], []
+
+    def tracked_db():
+        with db_sessionmaker() as db:
+            sessions.append(db)
+            yield db
+
+    def track(name):
+        original = getattr(storage, name)
+
+        def call(*args):
+            in_transaction.append((name, sessions[-1].in_transaction()))
+            return original(*args)
+
+        monkeypatch.setattr(storage, name, call)
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, tracked_db)
+    track("upload")
+    track("delete")
+
+    document_id = upload(client, alice).json()["id"]
+    assert client.delete(f"/documents/{document_id}", headers=alice).status_code == 204
+
+    assert in_transaction == [("upload", False), ("delete", False)]
+
+
+def test_storage_client_settings():
+    config = StorageService().client.meta.config
+
+    assert (config.connect_timeout, config.read_timeout) == (3, 10)
+    assert config.retries["total_max_attempts"] == 2
+
+
+# --- Processing again ---
+
+
+@pytest.fixture
+def failed_id(client, alice, db_sessionmaker, queued):
+    document_id = upload(client, alice).json()["id"]
+    with db_sessionmaker.begin() as db:
+        document = db.get(Document, uuid.UUID(document_id))
+        document.status = "failed"
+        document.error_message = "oops"
+        document.started_at = datetime.now(timezone.utc)
+        document.requeue_count = 3
+    queued.clear()
+    return document_id
+
+
+def reprocess(client, headers, document_id):
+    return client.post(f"/documents/{document_id}/reprocess", headers=headers)
+
+
+def test_reprocess(
+    client, alice, bob, failed_id, queued, bus, redis_client, db_sessionmaker
+):
+    share = {"email": "bob@example.com", "permission": "edit"}
+    client.post(f"/documents/{failed_id}/shares", headers=alice, json=share)
+    bus.published.clear()
+    bob_id = client.get("/auth/me", headers=bob).json()["id"]
+    version = int(redis_client.get(f"search_version:{bob_id}"))
+
+    response = reprocess(client, alice, failed_id)
+
+    assert response.status_code == 202
+    body = response.json()
+    assert (body["status"], body["error_message"]) == ("processing", None)
+    assert queued == [failed_id]
+    assert int(redis_client.get(f"search_version:{bob_id}")) == version + 1
+    assert [(e["type"], e["data"]["status"]) for _, e in bus.published] == [
+        ("document.processed", "processing")
+    ] * 2
+    with db_sessionmaker() as db:
+        document = db.get(Document, uuid.UUID(failed_id))
+        assert (document.started_at, document.requeue_count) == (None, 0)
+        actions = db.scalars(select(AuditEvent.action)).all()
+        assert actions.count("document.reprocess_requested") == 1
+
+    assert reprocess(client, alice, failed_id).status_code == 409
+    assert queued == [failed_id]
+
+
+@pytest.mark.parametrize("status", ["processing", "ready"])
+def test_reprocess_needs_a_failed_document(
+    client, alice, failed_id, queued, db_sessionmaker, status
+):
+    with db_sessionmaker.begin() as db:
+        db.get(Document, uuid.UUID(failed_id)).status = status
+
+    assert reprocess(client, alice, failed_id).status_code == 409
+    assert queued == []
+
+
+def test_only_the_owner_may_reprocess(client, alice, bob, failed_id, queued):
+    assert reprocess(client, bob, failed_id).status_code == 404
+    share = {"email": "bob@example.com", "permission": "edit"}
+    client.post(f"/documents/{failed_id}/shares", headers=alice, json=share)
+    assert reprocess(client, bob, failed_id).status_code == 403
+    assert reprocess(client, {}, failed_id).status_code == 401
+    assert queued == []
+
+
+def test_reprocess_rate_limit(client, alice, failed_id, monkeypatch):
+    monkeypatch.setattr(settings, "REPROCESS_RATE_LIMIT", 2)
+
+    codes = [reprocess(client, alice, failed_id).status_code for _ in range(3)]
+
+    assert codes == [202, 409, 429]
+
+
+def test_reprocess_when_queue_is_down(client, alice, failed_id, monkeypatch):
+    monkeypatch.setattr(process_document, "delay", lambda id: 1 / 0)
+
+    response = reprocess(client, alice, failed_id)
+
+    assert (response.status_code, response.json()["status"]) == (202, "processing")

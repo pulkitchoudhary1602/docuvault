@@ -1,3 +1,6 @@
+import pytest
+
+from app.core import rate_limit
 from app.core.config import settings
 
 EMAIL = "alice@example.com"
@@ -86,3 +89,148 @@ def test_me_with_expired_token(client, monkeypatch):
     token = login(client).json()["access_token"]
 
     assert_unauthorized(get_me(client, token))
+
+
+# --- Invalid input ---
+
+
+@pytest.mark.parametrize("field", ["username", "password"])
+def test_login_with_nul(client, field):
+    data = {"username": EMAIL, "password": PASSWORD, field: "a\x00b"}
+
+    assert client.post("/auth/login", data=data).status_code == 422
+
+
+@pytest.mark.parametrize("field", ["email", "password"])
+@pytest.mark.parametrize("bad", ["\\u0000", "\\ud800"])
+def test_register_with_invalid_text(client, field, bad):
+    values = {"email": EMAIL, "password": PASSWORD}
+    values[field] = bad + values[field]
+    body = "{" + ",".join(f'"{name}": "{value}"' for name, value in values.items()) + "}"
+
+    response = client.post(
+        "/auth/register", content=body, headers={"Content-Type": "application/json"}
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("bad", ["\\u0000", "\\ud800"])
+def test_other_fields_with_invalid_text(client, bad):
+    register(client)
+    headers = {
+        "Authorization": f"Bearer {login(client).json()['access_token']}",
+        "Content-Type": "application/json",
+    }
+    files = {"file": ("a.txt", b"hello", "text/plain")}
+    auth = {"Authorization": headers["Authorization"]}
+    document = client.post("/documents", headers=auth, files=files).json()
+
+    for method, path, body in [
+        ("PATCH", f"/documents/{document['id']}", f'{{"filename": "a{bad}b"}}'),
+        (
+            "POST",
+            f"/documents/{document['id']}/shares",
+            f'{{"email": "a{bad}@example.com", "permission": "view"}}',
+        ),
+        ("POST", "/webhooks", f'{{"url": "https://example.com/{bad}"}}'),
+    ]:
+        response = client.request(method, path, content=body, headers=headers)
+        assert response.status_code == 422, path
+    assert client.get("/search?q=ab%00", headers=auth).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "path", ["/documents?", "/documents/shared-with-me?", "/activity?", "/search?q=abc&"]
+)
+def test_huge_offset(client, path):
+    register(client)
+    headers = {"Authorization": f"Bearer {login(client).json()['access_token']}"}
+
+    for offset in (100_001, 2**63, 10**30):
+        assert client.get(f"{path}offset={offset}", headers=headers).status_code == 422
+
+
+@pytest.mark.parametrize("time", ["0001-01-01T00:00:00%2B14:00", "9999-12-31T23:00:00-10:00"])
+def test_activity_with_extreme_times(client, time):
+    register(client)
+    headers = {"Authorization": f"Bearer {login(client).json()['access_token']}"}
+
+    assert client.get(f"/activity?since={time}", headers=headers).status_code == 422
+
+
+def test_validation_errors_do_not_repeat_the_values(client):
+    responses = [
+        register(client, password="hunter2"),
+        register(client, email="hunter2@hunter2,com"),
+        client.post("/auth/register", json={"password": "hunter2-hunter2"}),
+        client.post("/auth/login", data={"password": "hunter2"}),
+    ]
+
+    for response in responses:
+        assert response.status_code == 422
+        assert "hunter2" not in response.text
+        for error in response.json()["detail"]:
+            assert set(error) == {"type", "loc", "msg"}
+    assert responses[0].json()["detail"][0]["loc"] == ["body", "password"]
+
+
+# --- Failed logins per account ---
+
+
+@pytest.fixture
+def account_limit(monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT", 1000)
+    monkeypatch.setattr(settings, "LOGIN_ACCOUNT_MAX_FAILURES", 3)
+    clock = {"now": 9000.0}  # the start of a window
+    monkeypatch.setattr(rate_limit, "current_time", lambda: clock["now"])
+    return clock
+
+
+def fail_logins(client, count, email=EMAIL):
+    return [login(client, email, "wrong-password").status_code for _ in range(count)]
+
+
+@pytest.mark.parametrize("redis_up", [True, False], ids=["redis", "no redis"])
+@pytest.mark.parametrize("email", [EMAIL, "unknown@example.com"])
+def test_account_is_locked(client, account_limit, redis_server, email, redis_up):
+    register(client)
+    redis_server.connected = redis_up
+
+    assert fail_logins(client, 4, email) == [401, 401, 401, 429]
+    # However it's written, and even with the right password
+    response = login(client, f" {email.upper()} ")
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "900"
+    assert response.json() == {"detail": "Too many requests, try again later"}
+    assert fail_logins(client, 1, "other@example.com") == [401]
+
+    account_limit["now"] += 900
+    assert login(client, email).status_code == (200 if email == EMAIL else 401)
+
+
+@pytest.mark.parametrize("redis_up", [True, False], ids=["redis", "no redis"])
+def test_successful_login_resets_the_failures(
+    client, account_limit, redis_server, redis_up
+):
+    register(client)
+    redis_server.connected = redis_up
+
+    for _ in range(3):
+        assert fail_logins(client, 2) == [401, 401]
+        assert login(client).status_code == 200
+
+
+def test_redis_does_not_know_the_email(client, account_limit, redis_client):
+    fail_logins(client, 1)
+
+    keys = [key for key in redis_client.keys() if "login_account" in key]
+    assert len(keys) == 1
+    assert EMAIL not in " ".join(redis_client.keys())
+    assert 0 < redis_client.ttl(keys[0]) <= 900
+
+
+def test_account_limit_can_be_turned_off(client, account_limit, monkeypatch):
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", False)
+
+    assert fail_logins(client, 5) == [401] * 5

@@ -302,11 +302,11 @@ def test_queue_down(client, owner, rows, monkeypatch):
     monkeypatch.setattr(process_document, "delay", fail)
     upload(client, owner)
 
-    assert {row.action for row in rows()} == {"document.uploaded", "document.failed"}
+    assert {row.action for row in rows()} == {"document.uploaded"}
 
 
 def test_all_actions_are_strings_with_a_prefix():
-    assert len(Action) == 14
+    assert len(Action) == 15
     assert {action.split(".")[0] for action in Action} == {"document", "share", "link"}
 
 
@@ -406,17 +406,14 @@ def test_no_event_without_its_change(make_change, state, name, db_sessionmaker):
     assert state() == before
 
 
-def test_failed_storage_records_nothing(
+def test_failed_upload_records_nothing(
     client, owner, document_id, actions, storage, monkeypatch
 ):
     def fail(*args):
         raise ConnectionError
 
-    monkeypatch.setattr(storage, "delete", fail)
     monkeypatch.setattr(storage, "upload", fail)
 
-    response = client.delete(f"/documents/{document_id}", headers=owner.headers)
-    assert response.status_code == 500
     response = client.post(
         "/documents",
         headers=owner.headers,
@@ -661,7 +658,7 @@ class TestWithPostgres:
         for n in range(5):
             add_event(400 + n)
         with monkeypatch.context() as patch:
-            patch.setattr(sweepers, "MAX_AUDIT_BATCHES", 1)
+            patch.setattr(sweepers, "MAX_DELETE_BATCHES", 1)
             sweep_audit_events()
         assert len(remaining()) == 3
 

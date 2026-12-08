@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import logging
 import threading
 import time
@@ -50,8 +52,14 @@ class LocalCounter:
         with self._lock:
             return self.counts.get(key, 0) if window_start == self.window_start else 0
 
+    def reset(self, key: str) -> None:
+        with self._lock:
+            self.counts.pop(key, None)
+
 
 local_counter = LocalCounter()
+# Separate, because it has a different window.
+local_login_counter = LocalCounter()
 
 
 def rate_limit(
@@ -85,10 +93,10 @@ def get_client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def get_window() -> tuple[int, int, int]:
+def get_window(seconds: int | None = None) -> tuple[int, int, int]:
     """Return the time now, and when the current window starts and ends."""
     now = int(current_time())
-    window = settings.RATE_LIMIT_WINDOW_SECONDS
+    window = seconds or settings.RATE_LIMIT_WINDOW_SECONDS
     window_start = now - now % window
     return now, window_start, window_start + window
 
@@ -183,6 +191,61 @@ class FailureLimit:
         # Requests at the same time may all have passed check().
         if count > self.limit:
             raise too_many_requests(self.name, now, window_end)
+
+
+class LoginFailureLimit:
+    """Limits failed logins per account, for attackers with many IP addresses.
+
+    Works the same for emails without an account, or it would reveal which have one.
+    Call check() first, then count_failure() or reset(). The first two raise 429.
+    If Redis is down, each process counts by itself.
+    """
+
+    name = "login_account"
+
+    @staticmethod
+    def get_key(email: str) -> str:
+        # Hashed with a key, so that Redis doesn't know who tried to log in.
+        key = settings.SECRET_KEY.encode()
+        message = f"login-account:{email}".encode()
+        return f"login_account:{hmac.new(key, message, hashlib.sha256).hexdigest()}"
+
+    def check(self, redis: Redis, email: str) -> None:
+        if not settings.RATE_LIMIT_ENABLED:
+            return
+        now, window_start, window_end = get_window(settings.LOGIN_ACCOUNT_WINDOW_SECONDS)
+        key = self.get_key(email)
+        try:
+            count = int(redis.get(f"ratelimit:{key}:{window_start}") or 0)
+        except REDIS_ERRORS as exc:
+            log_redis_error(logger, "Rate limiting without Redis", exc)
+            count = local_login_counter.get_count(key, window_start)
+        if count >= settings.LOGIN_ACCOUNT_MAX_FAILURES:
+            raise too_many_requests(self.name, now, window_end)
+
+    def count_failure(self, redis: Redis, email: str) -> None:
+        if not settings.RATE_LIMIT_ENABLED:
+            return
+        window = settings.LOGIN_ACCOUNT_WINDOW_SECONDS
+        now, window_start, window_end = get_window(window)
+        key = self.get_key(email)
+        try:
+            count = count_request(redis, f"ratelimit:{key}:{window_start}", window)
+        except REDIS_ERRORS as exc:
+            log_redis_error(logger, "Rate limiting without Redis", exc)
+            count = local_login_counter.count_request(key, window_start)
+        # Requests at the same time may all have passed check().
+        if count > settings.LOGIN_ACCOUNT_MAX_FAILURES:
+            raise too_many_requests(self.name, now, window_end)
+
+    def reset(self, redis: Redis, email: str) -> None:
+        _, window_start, _ = get_window(settings.LOGIN_ACCOUNT_WINDOW_SECONDS)
+        key = self.get_key(email)
+        local_login_counter.reset(key)
+        try:
+            redis.delete(f"ratelimit:{key}:{window_start}")
+        except REDIS_ERRORS as exc:
+            log_redis_error(logger, "Rate limiting without Redis", exc)
 
 
 def count_request(redis: Redis, key: str, expire_seconds: int) -> int:

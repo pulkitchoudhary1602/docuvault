@@ -1,5 +1,6 @@
 """Logging, middleware, health checks, startup and shutdown."""
 
+import asyncio
 import json
 import logging
 import time
@@ -12,6 +13,7 @@ from celery.signals import before_task_publish
 from docx import Document as new_docx
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from starlette.websockets import WebSocketDisconnect
 
@@ -25,9 +27,15 @@ from app.core.config import (
     validate_production_settings,
 )
 from app.core.logging import AppHandler, configure_logging, get_request_id, log_context
-from app.main import app
+from app.db import session
+from app.main import app, create_app
 from app.services import extraction
-from app.tasks.celery_app import celery_app, forget_request_id, receive_request_id
+from app.tasks.celery_app import (
+    celery_app,
+    forget_request_id,
+    receive_request_id,
+    set_database_timeout,
+)
 from tests.test_extraction import make_docx
 
 EMAIL = "alice@example.com"
@@ -549,7 +557,7 @@ SAFE = {
     "POSTGRES_PASSWORD": "a-strong-one",
     "S3_ACCESS_KEY": "docuvault",
     "S3_SECRET_KEY": "a-strong-one",
-    "METRICS_TOKEN": "a-strong-one",
+    "METRICS_TOKEN": "k9" * 12,
 }
 
 UNSAFE = [
@@ -562,6 +570,22 @@ UNSAFE = [
     ("POSTGRES_PASSWORD", "changeme"),
     ("S3_SECRET_KEY", "changeme"),
     ("S3_SECRET_KEY", "changeme-storage"),
+    ("S3_SECRET_KEY", "ADMIN-PassWord-99"),
+    ("S3_SECRET_KEY", ""),
+    ("S3_SECRET_KEY", "q7w8e9"),
+    ("S3_ACCESS_KEY", ""),
+    ("S3_ACCESS_KEY", "minioadmin"),
+    ("POSTGRES_PASSWORD", ""),
+    ("POSTGRES_PASSWORD", "<put it here>"),
+    ("POSTGRES_PASSWORD", "example-postgres"),
+    ("POSTGRES_PASSWORD", "your-postgres-pw"),
+    ("METRICS_TOKEN", None),
+    ("METRICS_TOKEN", "k9" * 11),
+    ("METRICS_TOKEN", "change-me-change-me-change-me"),
+    ("ALGORITHM", "none"),
+    ("ALGORITHM", "RS256"),
+    ("WEBHOOK_ALLOW_PRIVATE_NETWORKS", True),
+    ("RATE_LIMIT_ENABLED", False),
 ]
 
 
@@ -579,7 +603,7 @@ def test_unsafe_production_settings(name, value):
         validate_production_settings(make_settings(**{name: value}))
 
     assert name in str(error.value)
-    if name != "DEBUG":
+    if isinstance(value, str) and value:
         assert value not in str(error.value)
 
 
@@ -643,3 +667,89 @@ def test_time_limit_is_not_mistaken_for_a_corrupt_file(monkeypatch):
     for data, content_type in ((b"data", extraction.PDF), (docx, extraction.DOCX)):
         with pytest.raises(SoftTimeLimitExceeded):
             extraction.extract_pages(data, content_type)
+
+
+def test_worker_allows_slower_queries(monkeypatch):
+    monkeypatch.setattr(session, "statement_timeout_ms", 15000)
+
+    set_database_timeout()
+
+    assert session.statement_timeout_ms == 60000
+
+
+# --- Database timeouts ---
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("milliseconds", [15000, 60000])
+def test_statement_timeout(test_database_url, monkeypatch, milliseconds):
+    monkeypatch.setattr(session, "statement_timeout_ms", milliseconds)
+    engine = session.create_app_engine(test_database_url)
+    try:
+        with engine.connect() as connection:
+            timeout = connection.scalar(text("SHOW statement_timeout"))
+    finally:
+        engine.dispose()
+
+    assert timeout == {15000: "15s", 60000: "1min"}[milliseconds]
+    assert engine.pool._timeout == 10
+
+
+# --- Docs ---
+
+
+@pytest.mark.parametrize(
+    ("app_env", "enable_docs", "visible"),
+    [
+        ("development", None, True),
+        ("development", False, False),
+        ("production", None, False),
+        ("production", True, True),
+    ],
+)
+def test_docs_pages(monkeypatch, app_env, enable_docs, visible):
+    monkeypatch.setattr(settings, "APP_ENV", app_env)
+    monkeypatch.setattr(settings, "ENABLE_DOCS", enable_docs)
+    client = TestClient(create_app())
+
+    for path in ("/docs", "/redoc", "/openapi.json", "/demo"):
+        assert client.get(path).status_code == (200 if visible else 404)
+    assert client.get("/health").status_code == 200
+
+
+# --- Readiness cache ---
+
+
+def test_readiness_is_cached(client, postgres, monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(health.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(settings, "READINESS_CACHE_SECONDS", 3)
+    cache = health.ReadinessCache()
+    readiness = [
+        health.Readiness(status="ok", checks={}),
+        health.Readiness(status="unavailable", checks={}),
+    ]
+
+    async def check():
+        return readiness.pop(0)
+
+    def get():
+        return asyncio.run(cache.get(check)).status
+
+    assert get() == "ok"
+    clock["now"] += 2.9
+    assert get() == "ok"
+    clock["now"] += 0.2
+    assert get() == "unavailable"
+    assert get() == "unavailable"
+
+
+def test_cached_readiness_keeps_the_status_code(client, postgres, monkeypatch):
+    monkeypatch.setattr(settings, "READINESS_CACHE_SECONDS", 1000)
+    postgres["error"] = POSTGRES_ERROR
+    assert client.get("/health/ready").status_code == 503
+    postgres["error"] = None
+    monkeypatch.setattr(health, "run_check", fail_with(Exception()))
+
+    assert client.get("/health/ready").status_code == 503
+    assert client.get("/health").status_code == 200

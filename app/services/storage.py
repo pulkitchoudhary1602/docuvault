@@ -20,6 +20,12 @@ class StorageService:
 
     @staticmethod
     def _create_client(**config: Any):
+        options = {
+            "connect_timeout": settings.S3_CONNECT_TIMEOUT_SECONDS,
+            "read_timeout": settings.S3_READ_TIMEOUT_SECONDS,
+            "retries": {"total_max_attempts": settings.S3_MAX_ATTEMPTS},
+            **config,
+        }
         return boto3.client(
             "s3",
             endpoint_url=settings.S3_ENDPOINT_URL,
@@ -28,7 +34,7 @@ class StorageService:
             aws_secret_access_key=settings.S3_SECRET_KEY,
             # Path style: http://host/bucket/key instead of http://bucket.host/key
             config=Config(
-                signature_version="s3v4", s3={"addressing_style": "path"}, **config
+                signature_version="s3v4", s3={"addressing_style": "path"}, **options
             ),
         )
 

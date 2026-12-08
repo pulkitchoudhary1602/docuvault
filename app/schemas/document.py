@@ -5,6 +5,7 @@ from typing import Any, Self
 from pydantic import BaseModel, Field
 
 from app.models import Document
+from app.schemas.text import SafeText
 from app.services.access import Access
 
 
@@ -46,7 +47,7 @@ class SharedDocumentRead(DocumentRead):
 
 
 class DocumentUpdate(BaseModel):
-    filename: str = Field(min_length=1, max_length=255)
+    filename: SafeText = Field(min_length=1, max_length=255)
 
 
 class DocumentList(BaseModel):

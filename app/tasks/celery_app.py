@@ -16,6 +16,7 @@ from app.core.config import (
     validate_production_settings,
 )
 from app.core.logging import configure_logging, get_request_id, start_log_context
+from app.db.session import use_worker_timeout
 
 celery_app = Celery(
     "docuvault",
@@ -50,6 +51,7 @@ celery_app.conf.update(
             "sweep_webhook_deliveries",
             "sweep_stuck_documents",
             "sweep_audit_events",
+            "sweep_old_webhook_deliveries",
         )
     },
 )
@@ -63,6 +65,11 @@ def check_settings(**kwargs) -> None:
     except InsecureSettingsError as exc:
         # Celery ignores other exceptions here.
         raise SystemExit(str(exc)) from exc
+
+
+@worker_init.connect
+def set_database_timeout(**kwargs) -> None:
+    use_worker_timeout()
 
 
 @worker_ready.connect

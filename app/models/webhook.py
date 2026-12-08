@@ -12,6 +12,7 @@ from sqlalchemy import (
     Index,
     Text,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -53,6 +54,14 @@ class WebhookDelivery(Base):
         Index(
             "ix_webhook_deliveries_endpoint_id_created_at", "endpoint_id", "created_at"
         ),
+        # For the sweepers
+        Index(
+            "ix_webhook_deliveries_pending",
+            "status",
+            "next_attempt_at",
+            postgresql_where=text("status = 'pending'"),
+        ),
+        Index("ix_webhook_deliveries_created_at", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

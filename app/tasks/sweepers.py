@@ -129,14 +129,22 @@ def sweep_stuck_documents() -> None:
 
 
 def claim_documents(db: Session) -> Claimed:
-    """Claim stuck documents by changing updated_at. The caller commits."""
+    """Claim stuck documents, and those whose task got lost. The caller commits.
+
+    Afterwards they look like new ones, which wait for a worker.
+    """
     now = datetime.now(timezone.utc)
+    stuck = timedelta(seconds=settings.DOCUMENT_STUCK_SECONDS)
+    wait = timedelta(seconds=settings.DOCUMENT_QUEUE_WAIT_SECONDS)
     documents = db.scalars(
         select(Document)
         .where(
             Document.status == "processing",
-            Document.updated_at
-            < now - timedelta(seconds=settings.DOCUMENT_STUCK_SECONDS),
+            or_(
+                Document.started_at < now - stuck,
+                # The queue may just be long, so be patient.
+                and_(Document.started_at.is_(None), Document.updated_at < now - wait),
+            ),
         )
         .order_by(Document.updated_at)
         .limit(settings.SWEEPER_BATCH_SIZE)
@@ -146,11 +154,11 @@ def claim_documents(db: Session) -> Claimed:
     fail_before = now - timedelta(seconds=settings.DOCUMENT_FAIL_AFTER_SECONDS)
     claimed = Claimed()
     for document in documents:
+        # Not for waiting ones: they haven't had a chance yet.
+        too_old = document.started_at is not None and document.created_at <= fail_before
+        document.started_at = None
         document.updated_at = now
-        if (
-            document.requeue_count < settings.DOCUMENT_MAX_REQUEUES
-            and document.created_at > fail_before
-        ):
+        if document.requeue_count < settings.DOCUMENT_MAX_REQUEUES and not too_old:
             document.requeue_count += 1
             claimed.queue.append(document.id)
         else:
@@ -158,28 +166,41 @@ def claim_documents(db: Session) -> Claimed:
     return claimed
 
 
-# --- Audit log ---
+# --- Old rows ---
 
-MAX_AUDIT_BATCHES = 50  # per run, so that it ends before the next one
+MAX_DELETE_BATCHES = 50  # per run, so that it ends before the next one
 
 
 @celery_app.task(name="sweep_audit_events", ignore_result=True)
 def sweep_audit_events() -> None:
     """Delete audit events that are older than AUDIT_RETENTION_DAYS."""
-    if settings.AUDIT_RETENTION_DAYS == 0:
+    delete_old("Audit", settings.AUDIT_RETENTION_DAYS, delete_audit_events)
+
+
+@celery_app.task(name="sweep_old_webhook_deliveries", ignore_result=True)
+def sweep_old_webhook_deliveries() -> None:
+    """Delete deliveries that are older than WEBHOOK_DELIVERY_RETENTION_DAYS."""
+    days = settings.WEBHOOK_DELIVERY_RETENTION_DAYS
+    delete_old("Old webhook delivery", days, delete_webhook_deliveries)
+
+
+def delete_old(
+    name: str, days: int, delete_batch: Callable[[Session, datetime], int]
+) -> None:
+    """Delete rows that are older than this, in batches. 0 days keeps them forever."""
+    if days == 0:
         return
-    age = timedelta(days=settings.AUDIT_RETENTION_DAYS)
-    cutoff = datetime.now(timezone.utc) - age
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     total = 0
-    for _ in range(MAX_AUDIT_BATCHES):
+    for _ in range(MAX_DELETE_BATCHES):
         with SessionLocal() as db:
-            count = delete_audit_events(db, cutoff)
+            count = delete_batch(db, cutoff)
             db.commit()
         total += count
         if count < settings.SWEEPER_BATCH_SIZE:
             break
     if total:
-        logger.info("Audit sweeper: deleted %s", total)
+        logger.info("%s sweeper: deleted %s", name, total)
 
 
 def delete_audit_events(db: Session, cutoff: datetime) -> int:
@@ -195,6 +216,22 @@ def delete_audit_events(db: Session, cutoff: datetime) -> int:
         .with_for_update(skip_locked=True)
     ).all()
     db.execute(delete(AuditEvent).where(AuditEvent.id.in_(ids)))
+    return len(ids)
+
+
+def delete_webhook_deliveries(db: Session, cutoff: datetime) -> int:
+    """Like delete_audit_events."""
+    ids = db.scalars(
+        select(WebhookDelivery.id)
+        .where(
+            WebhookDelivery.created_at < cutoff,
+            WebhookDelivery.status != "pending",  # for example, just being sent again
+        )
+        .order_by(WebhookDelivery.created_at)
+        .limit(settings.SWEEPER_BATCH_SIZE)
+        .with_for_update(skip_locked=True)
+    ).all()
+    db.execute(delete(WebhookDelivery).where(WebhookDelivery.id.in_(ids)))
     return len(ids)
 
 

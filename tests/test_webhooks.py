@@ -956,3 +956,29 @@ def test_sharing_creates_deliveries(client, alice, bob, db_sessionmaker):
     assert {d.event_type for d in deliveries} == {
         "document.shared", "document.share_revoked",
     }
+
+
+# --- Limits ---
+
+
+def test_sending_is_rate_limited(client, alice, bob, monkeypatch):
+    monkeypatch.setattr(settings, "WEBHOOK_SEND_RATE_LIMIT", 2)
+    url = f"/webhooks/{create(client, alice).json()['id']}"
+
+    response = client.post(f"{url}/test", headers=alice)
+    assert response.status_code == 202
+    redeliver = f"{url}/deliveries/{response.json()['delivery_id']}/redeliver"
+    assert client.post(redeliver, headers=alice).status_code == 202
+    for path in (redeliver, f"{url}/test"):
+        response = client.post(path, headers=alice)
+        assert response.status_code == 429
+        assert int(response.headers["Retry-After"]) > 0
+    assert client.post(f"{url}/test", headers=bob).status_code == 404
+
+
+def test_delivery_list_offset(client, alice):
+    url = f"/webhooks/{create(client, alice).json()['id']}/deliveries"
+
+    assert client.get(f"{url}?offset=100000", headers=alice).status_code == 200
+    for offset in (100001, 10**30):
+        assert client.get(f"{url}?offset={offset}", headers=alice).status_code == 422

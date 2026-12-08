@@ -3,10 +3,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from app.api.deps import CurrentUser, Db
 from app.api.documents import (
     DOWNLOAD_URL_SECONDS,
-    CurrentUser,
-    Db,
     ForOwner,
     RedisClient,
     Storage,

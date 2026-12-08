@@ -1,11 +1,13 @@
 import logging
 import time
 import uuid
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 from botocore.exceptions import BotoCoreError, ClientError
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import delete
+from psycopg.errors import ProgramLimitExceeded
+from sqlalchemy import delete, or_, update
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session
@@ -37,6 +39,8 @@ TRANSIENT_ERRORS = (
     TimeoutError,
 )
 
+# Storage errors (4xx) that may go away by themselves after all
+TEMPORARY_CODES = {"RequestTimeout", "RequestTimeTooSkewed", "SlowDown", "Throttling"}
 
 UNKNOWN = "unknown"  # the method, if the failure has nothing to do with the file
 
@@ -53,8 +57,11 @@ OCR_SECONDS = settings.OCR_TOTAL_TIMEOUT_SECONDS if settings.OCR_ENABLED else 0
     soft_time_limit=settings.CELERY_TASK_SOFT_TIME_LIMIT + OCR_SECONDS,
     time_limit=settings.CELERY_TASK_TIME_LIMIT + OCR_SECONDS,
 )
-def process_document(self, document_id: str) -> None:
-    """Extract the document's text and save it as pages."""
+def process_document(self, document_id: str, claim: str | None = None) -> None:
+    """Extract the document's text and save it as pages.
+
+    claim is for retries: the started_at with which the last attempt claimed the document.
+    """
     start = time.perf_counter()
 
     def measure(method: str) -> None:
@@ -62,7 +69,13 @@ def process_document(self, document_id: str) -> None:
         metrics.observe(metrics.DOCUMENT_DURATION, duration, method=method)
 
     try:
-        method = extract_and_save(uuid.UUID(document_id))
+        job = claim_document(
+            uuid.UUID(document_id), claim and datetime.fromisoformat(claim)
+        )
+        if job is None:
+            return
+        claim = job.started_at.isoformat()
+        method = extract_and_save(job)
         if method is not None:
             measure(method)
     except ExtractionError as exc:
@@ -74,6 +87,11 @@ def process_document(self, document_id: str) -> None:
         mark_failed(document_id, "Processing took too long")
         measure(UNKNOWN)
     except TRANSIENT_ERRORS as exc:
+        reason = find_permanent_reason(exc)
+        if reason is not None:
+            logger.warning("Document %s: %s", document_id, reason)
+            mark_failed(document_id, reason)
+            return
         if self.request.retries >= self.max_retries:
             logger.exception("Document %s: giving up after retries", document_id)
             mark_failed(document_id, "Storage or database unavailable")
@@ -84,7 +102,7 @@ def process_document(self, document_id: str) -> None:
             document_id, type(exc).__name__, delay,
         )
         metrics.inc(metrics.DOCUMENT_RETRIES)
-        raise self.retry(exc=exc, countdown=delay)
+        raise self.retry(exc=exc, countdown=delay, kwargs={"claim": claim})
     except Exception:
         # A bug: don't leave the document in "processing" forever.
         logger.exception("Document %s: unexpected error", document_id)
@@ -92,35 +110,76 @@ def process_document(self, document_id: str) -> None:
         raise
 
 
-def extract_and_save(document_id: uuid.UUID) -> str | None:
-    """Returns how the text was obtained, or None if there was nothing to do."""
+def find_permanent_reason(exc: Exception) -> str | None:
+    """Return a message for the user if retrying won't help, otherwise None."""
+    if isinstance(exc, OperationalError) and isinstance(exc.orig, ProgramLimitExceeded):
+        return "A page contains too much text to be searchable"
+    if isinstance(exc, ClientError):
+        code = exc.response.get("Error", {}).get("Code", "")
+        status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+        if code in TEMPORARY_CODES or status in (408, 429):
+            return None
+        if code in ("NoSuchKey", "404") or status == 404:
+            return "The file is missing from storage"
+        if code == "AccessDenied" or 400 <= status < 500:
+            return "Storage refused access to the file"
+    return None
+
+
+@dataclass
+class Job:
+    document_id: uuid.UUID
+    storage_key: str
+    content_type: str
+    started_at: datetime
+
+
+def claim_document(document_id: uuid.UUID, claim: datetime | None = None) -> Job | None:
+    """Start processing. Returns None if another task is doing that or has done it.
+
+    It's a single UPDATE, so if two tasks try at the same time, only one gets the document.
+    """
+    now = datetime.now(timezone.utc)
+    stuck_before = now - timedelta(seconds=settings.DOCUMENT_STUCK_SECONDS)
+    is_free = [Document.started_at.is_(None), Document.started_at < stuck_before]
+    if claim is not None:
+        is_free.append(Document.started_at == claim)
     with SessionLocal() as db:
-        document = db.get(Document, document_id)
-        if document is None:
-            logger.info("Document %s: not found, skipping", document_id)
-            return None
-        if document.status == "ready":
-            logger.info("Document %s: already processed, skipping", document_id)
-            return None
-        key, content_type = document.storage_key, document.content_type
-        # The sweeper measures from here. Otherwise, the time that the document waited in
-        # the queue would count too, and it could be queued again during OCR.
-        document.updated_at = datetime.now(timezone.utc)
+        row = db.execute(
+            update(Document)
+            .where(
+                Document.id == document_id,
+                Document.status == "processing",
+                or_(*is_free),
+            )
+            .values(started_at=now, updated_at=now)
+            .returning(Document.storage_key, Document.content_type)
+            .execution_options(synchronize_session=False)
+        ).one_or_none()
         db.commit()
-    # The session is closed here, to not hold a connection during the slow part.
+    if row is None:
+        logger.info("Document %s: nothing to do, skipping", document_id)
+        return None
+    return Job(document_id, row.storage_key, row.content_type, now)
+
+
+def extract_and_save(job: Job) -> str | None:
+    """Returns how the text was obtained, or None if there was nothing to do."""
+    document_id = job.document_id
+    # No database connection is in use during the slow part.
 
     logger.info("Document %s: downloading", document_id)
-    data = get_storage().download(key)
+    data = get_storage().download(job.storage_key)
 
     logger.info("Document %s: extracting text", document_id)
-    extraction = extract(data, content_type)
+    extraction = extract(data, job.content_type)
     pages = extraction.pages
 
     logger.info("Document %s: saving %s pages", document_id, len(pages))
     with SessionLocal() as db:
         # Lock the row, in case another worker is processing the same document.
         document = db.get(Document, document_id, with_for_update=True)
-        if document is None or document.status == "ready":
+        if document is None or document.status != "processing":
             logger.info("Document %s: deleted or already processed", document_id)
             return None
         db.execute(delete(DocumentPage).where(DocumentPage.document_id == document_id))

@@ -89,6 +89,8 @@ def share_document(
     }
 
     share = find_share(db, document_id, grantee_id)
+    if share is not None and share.permission == permission:
+        return share, False  # nothing changes, so nobody is told
     created = share is None
     if share is None:
         share = DocumentShare(
@@ -113,6 +115,8 @@ def share_document(
         share = find_share(db, document_id, grantee_id)
         if share is None:
             raise DocumentNotFoundError from exc
+        if share.permission == permission:
+            return share, False
         created = False
         set_permission(db, document, actor, share, email, permission)
         db.commit()

@@ -20,6 +20,7 @@ from app.tasks.sweepers import (
     claim_deliveries,
     claim_documents,
     sweep_audit_events,
+    sweep_old_webhook_deliveries,
     sweep_stuck_documents,
     sweep_webhook_deliveries,
 )
@@ -136,7 +137,7 @@ def add_document(db_sessionmaker, owner_id):
 
     def add(**values):
         id = uuid.uuid4()
-        values = with_times({"created_at": 1000, "updated_at": 910, **values})
+        values = with_times({"created_at": 1000, "updated_at": 910, "started_at": 910, **values})
         with db_sessionmaker.begin() as db:
             db.add(
                 Document(
@@ -427,11 +428,12 @@ def test_document_times_out(
 @pytest.mark.parametrize(
     "values",
     [
-        {"created_at": 9000, "updated_at": 800},
+        {"created_at": 9000, "updated_at": 5000, "started_at": 800},
+        {"created_at": 9000, "updated_at": 1700, "started_at": None},
         {"status": "ready"},
         {"status": "failed"},
     ],
-    ids=["recently updated", "ready", "failed"],
+    ids=["recently started", "waiting", "ready", "failed"],
 )
 def test_other_documents_are_untouched(
     add_document, document_queue, load, bus, values
@@ -473,6 +475,113 @@ def test_bad_document_does_not_stop_the_batch(
     assert "claimed 4, queued 1, failed 1" in caplog.text
 
 
+@postgres
+def test_document_that_never_started_is_queued(add_document, document_queue, load):
+    id = add_document(created_at=90000, updated_at=1810, started_at=None)
+
+    sweep_stuck_documents()
+    sweep_stuck_documents()
+
+    assert document_queue.ids == [id]
+    document = load(Document, id)
+    assert (document.status, document.requeue_count) == ("processing", 1)
+
+
+@postgres
+def test_document_fails_after_waiting_too_often(add_document, document_queue, load):
+    id = add_document(updated_at=1810, started_at=None, requeue_count=3)
+
+    sweep_stuck_documents()
+
+    assert document_queue.calls == []
+    assert load(Document, id).status == "failed"
+
+
+@postgres
+def test_swept_document_can_be_claimed_once(add_document, document_queue):
+    id = add_document()
+    sweep_stuck_documents()
+
+    assert documents.claim_document(id) is not None
+    assert documents.claim_document(id) is None
+
+
+@postgres
+def test_concurrent_claims(add_document, services):
+    id = add_document(started_at=None)
+    jobs = []
+
+    run_twice_at_once(lambda: jobs.append(documents.claim_document(id)))
+
+    assert len([job for job in jobs if job is not None]) == 1
+
+
+@postgres
+def test_upload_while_the_queue_is_down_recovers(
+    client, storage, services, monkeypatch, db_sessionmaker, load
+):
+    credentials = ("queue@example.com", "correct-password")
+    client.post("/auth/register", json=dict(zip(("email", "password"), credentials)))
+    login = client.post("/auth/login", data=dict(zip(("username", "password"), credentials)))
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    queue = Queue()
+    monkeypatch.setattr(process_document, "delay", lambda id: 1 / 0)
+    files = {"file": ("a.txt", b"hello", "text/plain")}
+    response = client.post("/documents", headers=headers, files=files)
+    assert (response.status_code, response.json()["status"]) == (201, "processing")
+    id = uuid.UUID(response.json()["id"])
+
+    monkeypatch.setattr(process_document, "delay", queue)
+    sweep_stuck_documents()
+    assert queue.calls == []
+    with db_sessionmaker.begin() as db:
+        db.get(Document, id).updated_at = ago(1810)
+    sweep_stuck_documents()
+    assert queue.ids == [id]
+
+    monkeypatch.setattr(documents, "get_storage", lambda: storage)
+    process_document(str(id))
+    assert load(Document, id).status == "ready"
+
+
+@postgres
+def test_too_much_text_on_a_page_is_permanent(
+    add_document, services, storage, load, monkeypatch
+):
+    monkeypatch.setattr(settings, "TXT_PAGE_CHARS", 5_000_000)
+    monkeypatch.setattr(documents, "get_storage", lambda: storage)
+    monkeypatch.setattr(process_document, "retry", lambda **_: pytest.fail("retried"))
+    id = add_document(started_at=None)
+    storage.files[str(id)] = " ".join(f"word{n:07d}" for n in range(150_000)).encode()
+
+    process_document(str(id))
+
+    document = load(Document, id)
+    assert document.status == "failed"
+    assert document.error_message == "A page contains too much text to be searchable"
+
+
+# --- Old webhook deliveries ---
+
+
+@postgres
+@pytest.mark.parametrize("days", [30, 0])
+def test_old_deliveries_are_deleted(add_delivery, services, load, monkeypatch, days):
+    monkeypatch.setattr(settings, "WEBHOOK_DELIVERY_RETENTION_DAYS", days)
+    monkeypatch.setattr(settings, "SWEEPER_BATCH_SIZE", 1)
+    day = 24 * 3600
+    old = [add_delivery(created_at=31 * day, status=s) for s in ("success", "failed")]
+    kept = [
+        add_delivery(created_at=29 * day, status="success"),
+        add_delivery(created_at=31 * day, status="pending"),
+    ]
+
+    sweep_old_webhook_deliveries()
+
+    assert [load(WebhookDelivery, id) is None for id in old] == [days > 0] * 2
+    assert all(load(WebhookDelivery, id) for id in kept)
+
+
 # --- Beat (doesn't need Postgres) ---
 
 
@@ -483,6 +592,7 @@ def test_beat_schedule():
         sweep_webhook_deliveries.name,
         sweep_stuck_documents.name,
         sweep_audit_events.name,
+        sweep_old_webhook_deliveries.name,
     }
     for entry in entries:
         assert entry["schedule"] == settings.SWEEPER_INTERVAL_SECONDS

@@ -14,25 +14,45 @@ from app.api.search import router as search_router
 from app.api.webhooks import router as webhooks_router
 from app.api.ws import router as ws_router
 from app.core.config import settings
+from app.core.errors import add_error_handlers
 from app.core.lifespan import lifespan
 from app.core.middleware import add_middleware
 
 DEMO_PAGE = Path(__file__).parent / "static" / "demo.html"
 
-app = FastAPI(title=settings.APP_NAME, debug=settings.DEBUG, lifespan=lifespan)
-add_middleware(app)
-app.include_router(health_router)
-app.include_router(metrics_router)
-app.include_router(auth_router)
-app.include_router(documents_router)
-app.include_router(activity_router)
-app.include_router(links_router)
-app.include_router(public_links_router)
-app.include_router(search_router)
-app.include_router(webhooks_router)
-app.include_router(ws_router)
+ROUTERS = (
+    health_router,
+    metrics_router,
+    auth_router,
+    documents_router,
+    activity_router,
+    links_router,
+    public_links_router,
+    search_router,
+    webhooks_router,
+    ws_router,
+)
 
 
-@app.get("/demo", include_in_schema=False)
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title=settings.APP_NAME,
+        debug=settings.DEBUG,
+        lifespan=lifespan,
+        # /docs and /redoc need it, so they disappear too.
+        openapi_url="/openapi.json" if settings.docs_enabled else None,
+    )
+    add_middleware(app)
+    add_error_handlers(app)
+    for router in ROUTERS:
+        app.include_router(router)
+    if settings.docs_enabled:
+        app.add_api_route("/demo", demo, include_in_schema=False)
+    return app
+
+
 def demo():
     return FileResponse(DEMO_PAGE)
+
+
+app = create_app()

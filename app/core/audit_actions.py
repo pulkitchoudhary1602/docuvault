@@ -10,6 +10,7 @@ class Action(StrEnum):
     DOCUMENT_DOWNLOADED = "document.downloaded"
     DOCUMENT_PROCESSED = "document.processed"
     DOCUMENT_FAILED = "document.failed"
+    DOCUMENT_REPROCESS_REQUESTED = "document.reprocess_requested"
     SHARE_ADDED = "share.added"
     SHARE_CHANGED = "share.changed"
     SHARE_REMOVED = "share.removed"

@@ -403,10 +403,9 @@ def test_processing_fails_without_retry(tesseract, add, load, monkeypatch, error
     assert pages == []
     assert event.action == "document.failed"
 
-    process_document(str(id))  # later, when it works
+    process_document(str(id))  # a duplicate of the task
     document, pages, _ = load(id)
-    assert (document.status, document.error_message) == ("ready", None)
-    assert len(pages) == 2
+    assert (document.status, pages) == ("failed", [])
 
 
 def test_processing_past_the_deadline(tesseract, clock, add, load):
@@ -464,7 +463,7 @@ def test_production_validation():
     unsafe = make_settings(
         APP_ENV="production", SECRET_KEY="k9" * 20,
         POSTGRES_PASSWORD="a-strong-one", S3_SECRET_KEY="a-strong-one",
-        METRICS_TOKEN="a-strong-one",
+        METRICS_TOKEN="k9" * 12,
     )
     validate_production_settings(unsafe)
     unsafe.OCR_TOTAL_TIMEOUT_SECONDS = 451
@@ -528,12 +527,12 @@ class TestSweeper(OnPostgres):
         waited = datetime.now(timezone.utc) - timedelta(
             seconds=settings.DOCUMENT_STUCK_SECONDS - 1
         )
-        id = add(make_scan("a"), created_at=waited, updated_at=waited)
+        id = add(make_scan("a"), created_at=waited, updated_at=waited, started_at=None)
 
         def sweep():
             # Pretend that all of OCR's time has passed.
             with db_sessionmaker.begin() as db:
-                db.get(Document, id).updated_at -= timedelta(
+                db.get(Document, id).started_at -= timedelta(
                     seconds=settings.OCR_TOTAL_TIMEOUT_SECONDS
                 )
             sweepers.sweep_stuck_documents()

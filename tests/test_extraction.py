@@ -1,3 +1,6 @@
+import time
+import tracemalloc
+import zipfile
 from io import BytesIO
 
 import pytest
@@ -5,6 +8,7 @@ from docx import Document as new_docx
 from fpdf import FPDF
 
 from app.core.config import settings
+from app.services import extraction
 from app.services.extraction import DOCX, PDF, TXT, ExtractionError, extract_pages
 
 
@@ -98,3 +102,42 @@ def test_pdf_keeps_page_numbering_for_blank_pages():
 def test_unreadable_files(data, content_type, message):
     with pytest.raises(ExtractionError, match=message):
         extract_pages(data, content_type)
+
+
+def test_docx_with_millions_of_paragraphs(monkeypatch):
+    """A file that used to keep the worker busy for minutes, with gigabytes of memory."""
+    source = zipfile.ZipFile(BytesIO(make_docx(new_docx())))
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as target:
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "word/document.xml":
+                paragraphs = b"<w:p/>" * 4_000_000
+                content = content.replace(b"<w:body>", b"<w:body>" + paragraphs)
+            target.writestr(name, content)
+    data = buffer.getvalue()
+    assert 50_000 < len(data) < 100_000
+    monkeypatch.setattr(extraction, "open_docx", lambda file: pytest.fail("opened it"))
+
+    tracemalloc.start()
+    start = time.monotonic()
+    try:
+        with pytest.raises(ExtractionError, match="suspicious compression ratio"):
+            extract_pages(data, DOCX)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert time.monotonic() - start < 3
+    assert peak < 5_000_000
+
+
+def test_docx_with_thousands_of_paragraphs():
+    document = new_docx()
+    for n in range(3000):
+        document.add_paragraph(f"paragraph {n}")
+
+    text = "\n".join(extract_pages(make_docx(document), DOCX))
+
+    assert "paragraph 0\n" in text
+    assert text.endswith("paragraph 2999")

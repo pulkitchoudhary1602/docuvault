@@ -28,7 +28,7 @@ class AuditEvent(Base):
     owner_id: Mapped[uuid.UUID] = mapped_column()  # the document's owner
     # Who did it. None for the system, and for people who used a public link.
     actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL")
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
     actor_email: Mapped[str | None] = mapped_column(Text)
     document_id: Mapped[uuid.UUID] = mapped_column()
