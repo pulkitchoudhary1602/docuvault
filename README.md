@@ -1072,8 +1072,11 @@ use a firewall to block both ports from outside.
 | `PROMETHEUS_MULTIPROC_DIR` | none | For a worker with `--pool=prefork`: a folder for the numbers of its processes. Not in `.env`, but as an environment variable of the worker only |
 | `GRAFANA_ADMIN_PASSWORD` | none | Only used when Grafana starts for the first time |
 
-**With Docker.** To measure `docker-compose.stack.yml` instead, see the comments in
-`observability/prometheus.yml` and `docker-compose.observability.yml`.
+**With Docker.** To measure `docker-compose.stack.yml` instead, start it first, and then:
+
+```powershell
+docker compose -f docker-compose.observability.yml -f docker-compose.observability.stack.yml up -d
+```
 
 **Authentication.** With `METRICS_TOKEN`, a request to `/metrics` needs the header
 `Authorization: Bearer <token>`. For Prometheus, write the token into the file
@@ -1184,6 +1187,14 @@ celery_queue_length
 
 Run the tests with `pytest` (after `pip install -r requirements-dev.txt`). The search and sweeper tests use a separate `docuvault_test` database, and
 are skipped if Postgres isn't running (`pytest -m "not postgres"` leaves them out).
+
+## Performance and resilience
+
+- [Load test](docs/load-test.md): how fast it is with many users, with and without the search cache.
+  The tests are in [loadtest/](loadtest/README.md).
+- [Failure drill](docs/failure-drill.md): what happens when Redis, Postgres, storage, the worker, beat
+  or the API fails. The scripts are in [drills/](drills/README.md).
+- [Security review](docs/security-review.md): what a review of the code found, and what was fixed.
 
 ## Continuous integration
 

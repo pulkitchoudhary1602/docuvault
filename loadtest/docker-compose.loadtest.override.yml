@@ -1,0 +1,10 @@
+# Only for load tests: lets one computer create many users quickly. From the main folder:
+#   docker compose -f docker-compose.stack.yml -f loadtest/docker-compose.loadtest.override.yml up -d
+#
+# This is the limit of registrations and logins per IP address. All others stay as they are.
+# Undo it with:
+#   docker compose -f docker-compose.stack.yml up -d
+services:
+  api:
+    environment:
+      AUTH_RATE_LIMIT: "1000"

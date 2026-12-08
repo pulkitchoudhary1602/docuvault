@@ -1,0 +1,39 @@
+# k6, which runs the load tests. Use run.ps1, or (in this folder):
+#   docker compose -f docker-compose.loadtest.yml run --rm k6 run /scripts/mixed.js
+#
+# docker-compose.stack.yml has to be running.
+name: docuvault-loadtest
+
+services:
+  k6:
+    image: grafana/k6:1.8.3
+    environment:
+      BASE_URL: ${BASE_URL:-http://web:8080}
+      K6_NO_USAGE_REPORT: "true"
+      # Empty: the default in scripts/lib/config.js
+      VUS: ${VUS:-}
+      DURATION: ${DURATION:-}
+      RAMP: ${RAMP:-}
+      WARMUP: ${WARMUP:-}
+      THINK_SECONDS: ${THINK_SECONDS:-}
+      USERS: ${USERS:-}
+      DOCS_PER_USER: ${DOCS_PER_USER:-}
+      DOC_WORDS: ${DOC_WORDS:-}
+      SEED_WAIT: ${SEED_WAIT:-}
+      UPLOADS_PER_MINUTE: ${UPLOADS_PER_MINUTE:-}
+      READY_TIMEOUT: ${READY_TIMEOUT:-}
+      STORAGE_URL: ${STORAGE_URL:-}
+      MAX_ERROR_RATE: ${MAX_ERROR_RATE:-}
+      MAX_P95_MS: ${MAX_P95_MS:-}
+      MAX_UPLOAD_P95_MS: ${MAX_UPLOAD_P95_MS:-}
+      MAX_READY_P95_SECONDS: ${MAX_READY_P95_SECONDS:-}
+      MIN_HIT_RATIO: ${MIN_HIT_RATIO:-}
+    networks: [stack]
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./results:/results
+
+networks:
+  stack:
+    external: true
+    name: docuvault-stack_public  # the one that "web" is in

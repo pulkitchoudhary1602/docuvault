@@ -1,0 +1,16 @@
+# Makes Prometheus measure docker-compose.stack.yml (which must be running) instead of programs on
+# this computer:
+#   docker compose -f docker-compose.observability.yml -f docker-compose.observability.stack.yml up -d
+services:
+  prometheus:
+    networks:
+      - default
+      - docuvault-stack_public
+    volumes:
+      - ./observability/prometheus.stack.yml:/etc/prometheus/prometheus.yml:ro
+      # If METRICS_TOKEN is set (see prometheus.yml):
+      # - ./observability/metrics_token:/etc/prometheus/metrics_token:ro
+
+networks:
+  docuvault-stack_public:
+    external: true

@@ -1,0 +1,20 @@
+# Optional, for worker_kill_midprocess: documents count as stuck after 2 minutes instead of 15.
+# The other limits have to be lower too, and OCR off, or the app refuses to start. From the main
+# folder:
+#   docker compose -f docker-compose.stack.yml -f drills/docker-compose.fast-sweeper.yml up -d
+# Undo it with:
+#   docker compose -f docker-compose.stack.yml up -d
+x-fast: &fast
+  OCR_ENABLED: "false"
+  EXTRACTION_TIMEOUT_SECONDS: "60"
+  CELERY_TASK_SOFT_TIME_LIMIT: "60"
+  CELERY_TASK_TIME_LIMIT: "90"
+  DOCUMENT_STUCK_SECONDS: "120"
+
+services:
+  api:
+    environment: *fast
+  worker:
+    environment: *fast
+  beat:
+    environment: *fast

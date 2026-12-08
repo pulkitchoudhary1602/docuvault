@@ -7,3 +7,5 @@ observability/metrics_token
 .ruff_cache/
 .coverage
 reports/
+loadtest/results/
+drills/results/
