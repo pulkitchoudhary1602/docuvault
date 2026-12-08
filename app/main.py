@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.responses import FileResponse
 
 from app.api.activity import router as activity_router
@@ -17,12 +17,13 @@ from app.core.config import settings
 from app.core.errors import add_error_handlers
 from app.core.lifespan import lifespan
 from app.core.middleware import add_middleware
+from app.core.request_slots import request_slot
 
 DEMO_PAGE = Path(__file__).parent / "static" / "demo.html"
 
+# These must work even if there are too many requests, and WebSockets last too long to count.
+UNLIMITED_ROUTERS = (health_router, metrics_router, ws_router)
 ROUTERS = (
-    health_router,
-    metrics_router,
     auth_router,
     documents_router,
     activity_router,
@@ -30,7 +31,6 @@ ROUTERS = (
     public_links_router,
     search_router,
     webhooks_router,
-    ws_router,
 )
 
 
@@ -44,8 +44,10 @@ def create_app() -> FastAPI:
     )
     add_middleware(app)
     add_error_handlers(app)
-    for router in ROUTERS:
+    for router in UNLIMITED_ROUTERS:
         app.include_router(router)
+    for router in ROUTERS:
+        app.include_router(router, dependencies=[Depends(request_slot)])
     if settings.docs_enabled:
         app.add_api_route("/demo", demo, include_in_schema=False)
     return app

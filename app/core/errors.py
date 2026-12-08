@@ -7,9 +7,14 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
+
+from app.core.request_slots import RETRY_AFTER_SECONDS
 
 logger = logging.getLogger(__name__)
 
+DATABASE_ERRORS = (OperationalError, InterfaceError, PoolTimeoutError)
 STORAGE_ERRORS = (BotoCoreError, ClientError, Boto3Error)
 
 
@@ -17,6 +22,8 @@ def add_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, handle_validation_error)
     for error in STORAGE_ERRORS:
         app.add_exception_handler(error, handle_storage_error)
+    for error in DATABASE_ERRORS:
+        app.add_exception_handler(error, handle_database_error)
 
 
 async def handle_validation_error(
@@ -53,4 +60,15 @@ async def handle_storage_error(request: Request, exc: Exception) -> JSONResponse
     return JSONResponse(
         {"detail": "File storage is unavailable, try again later"},
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+
+
+async def handle_database_error(request: Request, exc: Exception) -> JSONResponse:
+    # Without details: there may be very many, and they contain the query.
+    cause = getattr(exc, "orig", None) or exc
+    logger.error("Database failed: %s", type(cause).__name__)
+    return JSONResponse(
+        {"detail": "The database is unavailable, try again later"},
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
     )

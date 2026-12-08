@@ -23,7 +23,7 @@ If Windows refuses to run scripts: `powershell -ExecutionPolicy Bypass -File dri
 | `worker_stop` | Stops the worker | Uploads wait in the queue, and none is lost | 3 min |
 | `worker_kill_midprocess` | Kills the worker while it's working | The sweeper finds interrupted documents | 20 min, see below |
 | `postgres_stop` | Stops Postgres | Clean errors, and recovery without a restart | 3 min |
-| `postgres_pause` | Postgres hangs | Whether requests fail quickly or hang | 3 min |
+| `postgres_pause` | Postgres hangs | Requests fail quickly instead of hanging | 3 min |
 | `storage_stop` | Stops RustFS | Search and list don't need it | 3 min |
 | `beat_stop` | Stops beat | What nobody notices at first | 7 min |
 | `api_restart_under_load` | Restarts the API | How long users notice, and that WebSockets come back | 2 min |

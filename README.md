@@ -835,6 +835,8 @@ With `APP_ENV=production`, the API, the worker and beat refuse to start if:
 - `ALGORITHM` is not `HS256`, `HS384` or `HS512`
 - `DEBUG` or `WEBHOOK_ALLOW_PRIVATE_NETWORKS` is true
 - `RATE_LIMIT_ENABLED` is false
+- `REQUEST_QUEUE_TIMEOUT_SECONDS`, `DB_POOL_TIMEOUT_SECONDS`, `DB_PING_TIMEOUT_SECONDS` and
+  `DB_CONNECT_TIMEOUT_SECONDS` add up to more than 30
 
 In any environment, they also refuse if the time limits don't fit together: those for
 [OCR](#ocr) and [all of the processing](#limits-for-requests-and-files).
@@ -900,6 +902,15 @@ can't be deleted: the error is logged, and the file stays in storage.
 Postgres stops queries that take longer than `DB_STATEMENT_TIMEOUT_MS`, or
 `DB_WORKER_STATEMENT_TIMEOUT_MS` in the worker.
 
+If Postgres is down or hangs, the response is a 503 with `Retry-After`, normally within seconds. Before
+using a connection, the app checks that Postgres answers (`DB_PING_TIMEOUT_SECONDS`). A query that is already
+running is given up 2 seconds after the time above.
+
+At most `MAX_CONCURRENT_REQUESTS` requests are handled at the same time. Others wait for up to
+`REQUEST_QUEUE_TIMEOUT_SECONDS`, and then get a 503 too. Otherwise, requests would pile up while the database
+is slow, and [block each other](docs/failure-drill.md#findings-and-fixes) even when it's fast again. It must be
+less than the number of threads (40).
+
 ### Stopping
 
 **API.** On SIGTERM, uvicorn stops accepting connections, closes the WebSockets and lets
@@ -930,7 +941,12 @@ Processing a document may take `OCR_TOTAL_TIMEOUT_SECONDS` longer, see [OCR](#oc
 | `DB_POOL_SIZE` | 5 | Database connections to keep open, per process |
 | `DB_MAX_OVERFLOW` | 10 | Extra connections when it's busy |
 | `DB_POOL_RECYCLE_SECONDS` | 1800 | Replace connections older than this |
-| `DB_POOL_TIMEOUT_SECONDS` | 10 | How long to wait for a free connection |
+| `DB_POOL_TIMEOUT_SECONDS` | 3 | How long to wait for a free connection |
+| `DB_CONNECT_TIMEOUT_SECONDS` | 3 | For opening a connection (whole seconds, at least 2) |
+| `DB_PING_TIMEOUT_SECONDS` | 2 | For the check that Postgres answers, before a connection is used |
+| `MAX_CONCURRENT_REQUESTS` | 30 | Requests handled at the same time, per process. At most 35 |
+| `REQUEST_QUEUE_TIMEOUT_SECONDS` | 3 | How long other requests wait for their turn |
+| `CELERY_BROKER_TIMEOUT_SECONDS` | 2 | For connecting to the task queue, and for its answers. More than 1 |
 | `DB_STATEMENT_TIMEOUT_MS` | 15000 | How long a query of the API may take |
 | `DB_WORKER_STATEMENT_TIMEOUT_MS` | 60000 | The same for the worker and the sweepers |
 | `S3_CONNECT_TIMEOUT_SECONDS` | 3 | For connecting to storage |
@@ -1114,7 +1130,7 @@ those marked W. The others stay at 0, or absent.
 | `ocr_attempts_total` | `strategy` | W | Attempts to read a page: `auto`, `block`, `sparse` or `column` |
 | `ocr_page_outcome_total` | `outcome` | W | Pages: `text`, `low_confidence` (too little text) or `empty` |
 | `sweeper_requeues_total` | `sweeper` | W | Lost work queued again |
-| `celery_queue_length` | | A | Tasks waiting for a worker, without those waiting for a retry |
+| `celery_queue_length` | | A | Tasks of all kinds waiting for a worker, without those waiting for a retry |
 | `documents_in_status` | `status` | A | Documents in the database |
 | **WebSockets and webhooks** | | | |
 | `websocket_connections` | | A | Open now, after login |

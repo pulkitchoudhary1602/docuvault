@@ -64,7 +64,7 @@ function Restore-Container([string]$Id) {
     elseif ($state -ne "running") { $null = Invoke-Docker "start $Id" }
 }
 
-# The number of tasks that wait for a worker. The password is in the container's environment.
+# The number of tasks of all kinds that wait for a worker. The password is in the container's environment.
 function Get-QueueLength($Context) {
     $redis = $Context.Containers.redis
     return Invoke-Docker "exec $redis redis-cli -n 0 LLEN celery" -IgnoreErrors -TimeoutSeconds 10
@@ -358,7 +358,9 @@ function Invoke-Drill {
 # Only settings that are no secrets
 function Get-AppSettings([string]$Api) {
     $names = "REDIS_SOCKET_TIMEOUT_SECONDS", "REDIS_BREAKER_FAILURE_THRESHOLD", "REDIS_BREAKER_OPEN_SECONDS",
-        "DB_POOL_TIMEOUT_SECONDS", "DB_STATEMENT_TIMEOUT_MS", "S3_CONNECT_TIMEOUT_SECONDS",
+        "DB_POOL_TIMEOUT_SECONDS", "DB_CONNECT_TIMEOUT_SECONDS", "DB_PING_TIMEOUT_SECONDS",
+        "DB_STATEMENT_TIMEOUT_MS", "MAX_CONCURRENT_REQUESTS", "REQUEST_QUEUE_TIMEOUT_SECONDS",
+        "CELERY_BROKER_TIMEOUT_SECONDS", "S3_CONNECT_TIMEOUT_SECONDS",
         "S3_READ_TIMEOUT_SECONDS", "SWEEPER_INTERVAL_SECONDS", "DOCUMENT_STUCK_SECONDS",
         "DOCUMENT_QUEUE_WAIT_SECONDS"
     $list = ($names | ForEach-Object { "'$_'" }) -join ","
@@ -478,7 +480,8 @@ function Write-Report($Context, $Name, $Title, $Service, $Action, $Expected, [da
     & $add
     & $add "## Settings"
     & $add
-    foreach ($name in $Context.Settings.Keys) { & $add "- ``$name``: $(Format-Number $Context.Settings[$name] '0.###')" }
+    # Not $name: that's the same variable as $Name.
+    foreach ($setting in $Context.Settings.Keys) { & $add "- ``$setting``: $(Format-Number $Context.Settings[$setting] '0.###')" }
 
     $null = [System.IO.Directory]::CreateDirectory($ResultsFolder)
     $file = Join-Path $ResultsFolder "$Name-$($Started.ToString('yyyyMMdd-HHmmss')).md"

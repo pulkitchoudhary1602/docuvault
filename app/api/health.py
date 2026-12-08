@@ -2,7 +2,6 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request, Response, status
@@ -12,6 +11,7 @@ from sqlalchemy import text
 
 from app.core.circuit_breaker import CircuitOpenError, State
 from app.core.config import settings
+from app.core.deadline import run_with_deadline
 from app.core.redis import get_redis, get_redis_breaker
 from app.db.session import engine
 from app.services.storage import StorageService, get_storage
@@ -21,9 +21,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["health"])
 
 CHECK_TIMEOUT_SECONDS = 2
-
-# Separate threads, so that hanging checks can't use up the ones that handle requests.
-executor = ThreadPoolExecutor(max_workers=6, thread_name_prefix="health")
 
 
 class CheckResult(BaseModel):
@@ -56,6 +53,16 @@ class ReadinessCache:
 readiness_cache = ReadinessCache()
 
 
+# These are async because others would need one of the threads that handle requests. When those
+# are all busy, we still want to know why.
+async def get_redis_client() -> Redis:
+    return get_redis()
+
+
+async def get_storage_factory() -> Callable[[], StorageService]:
+    return get_storage  # the first call is slow
+
+
 @router.get("/health")
 async def health():
     """Liveness: is the process running? Must not depend on anything else."""
@@ -71,26 +78,32 @@ async def health():
 async def ready(
     request: Request,
     response: Response,
-    redis: Annotated[Redis, Depends(get_redis)],
-    storage: Annotated[StorageService, Depends(get_storage)],
+    redis: Annotated[Redis, Depends(get_redis_client)],
+    storage_factory: Annotated[
+        Callable[[], StorageService], Depends(get_storage_factory)
+    ],
 ):
     """Readiness: can it handle requests right now?"""
     if getattr(request.app.state, "shutting_down", False):
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return Readiness(status="shutting_down", checks={})
 
-    readiness = await readiness_cache.get(lambda: check_services(redis, storage))
+    readiness = await readiness_cache.get(
+        lambda: check_services(redis, storage_factory)
+    )
     if readiness.status == "unavailable":
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return readiness
 
 
-async def check_services(redis: Redis, storage: StorageService) -> Readiness:
+async def check_services(
+    redis: Redis, storage_factory: Callable[[], StorageService]
+) -> Readiness:
     postgres_result, redis_result, storage_result = await asyncio.gather(
         run_check("postgres", ping_postgres),
         # If the circuit is open, this fails without calling Redis.
         run_check("redis", redis.ping),
-        run_check("storage", storage.ping),
+        run_check("storage", lambda: storage_factory().ping()),
     )
     redis_result.circuit = get_redis_breaker().state
     if "down" in (postgres_result.status, storage_result.status):
@@ -117,9 +130,7 @@ def ping_postgres() -> None:
 async def run_check(name: str, check: Callable[[], object]) -> CheckResult:
     start = time.perf_counter()
     try:
-        loop = asyncio.get_running_loop()
-        async with asyncio.timeout(CHECK_TIMEOUT_SECONDS):
-            await loop.run_in_executor(executor, check)
+        await run_with_deadline(f"health-{name}", check, CHECK_TIMEOUT_SECONDS)
         result = "up"
     except Exception as exc:
         if not isinstance(exc, CircuitOpenError):  # the breaker has logged that already

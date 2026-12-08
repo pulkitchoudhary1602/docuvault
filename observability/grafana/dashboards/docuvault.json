@@ -747,7 +747,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "Celery queue length",
-      "description": "Tasks waiting for a worker. If it keeps growing, more workers are needed. A gap means that Redis was unreachable.",
+      "description": "Tasks of all kinds (documents, webhooks and sweepers) waiting for a worker. If it keeps growing, more workers are needed. A gap means that Redis was unreachable.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

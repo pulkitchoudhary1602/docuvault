@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     ENABLE_DOCS: Annotated[bool | None, BeforeValidator(empty_to_none)] = None
     READINESS_CACHE_SECONDS: float = Field(default=3, ge=0)
     MAX_REQUEST_BODY_BYTES: int = Field(default=1024 * 1024, gt=0)  # except uploads
+    # Requests at the same time, and how long the others wait. See request_slots.py.
+    MAX_CONCURRENT_REQUESTS: int = Field(default=30, gt=0, le=35)
+    REQUEST_QUEUE_TIMEOUT_SECONDS: float = Field(default=3, gt=0)
     SHUTDOWN_GRACE_SECONDS: float = Field(default=10, gt=0)
 
     POSTGRES_USER: str = "docuvault"
@@ -52,7 +55,10 @@ class Settings(BaseSettings):
     POSTGRES_PORT: int = 5433
     DB_POOL_SIZE: int = Field(default=5, gt=0)  # connections to keep open
     DB_MAX_OVERFLOW: int = Field(default=10, ge=0)  # extra ones when it's busy
-    DB_POOL_TIMEOUT_SECONDS: float = Field(default=10, gt=0)  # waiting for one
+    DB_POOL_TIMEOUT_SECONDS: float = Field(default=3, gt=0)  # waiting for one
+    DB_CONNECT_TIMEOUT_SECONDS: int = Field(default=3, ge=2)  # 2 is Postgres' minimum
+    # Before a connection is used, Postgres must show that it's still there
+    DB_PING_TIMEOUT_SECONDS: float = Field(default=2, gt=0)
     # How long a query may take
     DB_STATEMENT_TIMEOUT_MS: int = Field(default=15000, gt=0)
     DB_WORKER_STATEMENT_TIMEOUT_MS: int = Field(default=60000, gt=0)
@@ -77,6 +83,8 @@ class Settings(BaseSettings):
     # For all Redis URLs that don't contain a password. Use redis_url and redis_cache_url!
     REDIS_PASSWORD: str = ""
     REDIS_URL: str = "redis://localhost:6380/0"
+    # For connecting to the task queue, and for each answer. Workers wait 1 second for tasks.
+    CELERY_BROKER_TIMEOUT_SECONDS: float = Field(default=2, gt=1)
     CELERY_TASK_SOFT_TIME_LIMIT: int = Field(default=120, gt=0)  # seconds
     CELERY_TASK_TIME_LIMIT: int = Field(default=150, gt=0)
     MAX_EXTRACTED_PAGES: int = Field(default=2000, gt=0)
@@ -240,6 +248,22 @@ def find_timeout_problem(settings: Settings) -> str | None:
     return None
 
 
+MAX_WAIT_SECONDS = 30
+
+
+def find_wait_problem(settings: Settings) -> str | None:
+    """When the database hangs, requests must fail before clients and proxies give up."""
+    names = (
+        "REQUEST_QUEUE_TIMEOUT_SECONDS",
+        "DB_POOL_TIMEOUT_SECONDS",
+        "DB_PING_TIMEOUT_SECONDS",
+        "DB_CONNECT_TIMEOUT_SECONDS",
+    )
+    if sum(getattr(settings, name) for name in names) > MAX_WAIT_SECONDS:
+        return f"{' plus '.join(names)} must be at most {MAX_WAIT_SECONDS}"
+    return None
+
+
 class InsecureSettingsError(Exception):
     """The settings are not safe for production."""
 
@@ -297,6 +321,9 @@ def validate_production_settings(settings: Settings) -> None:
     timeout_problem = find_timeout_problem(settings)
     if timeout_problem:
         problems.append(timeout_problem)
+    wait_problem = find_wait_problem(settings)
+    if wait_problem:
+        problems.append(wait_problem)
     if problems:
         raise InsecureSettingsError(
             "Not safe for APP_ENV=production: " + "; ".join(problems)

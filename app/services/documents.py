@@ -131,8 +131,8 @@ def create_document(
         db.rollback()
         delete_file(storage, document_id, key)
         raise
-    db.refresh(document)
     enqueue_processing(document_id)
+    db.refresh(document)
     return document
 
 
@@ -145,7 +145,10 @@ def delete_file(storage: StorageService, document_id: uuid.UUID, key: str) -> No
 
 
 def enqueue_processing(document_id: uuid.UUID) -> None:
-    """Ask the background worker to extract the document's text."""
+    """Ask the background worker to extract the document's text.
+
+    Call right after a commit: Redis may be slow, and no database connection should wait for it.
+    """
     try:
         process_document.delay(str(document_id))
     except Exception:  # Redis is down
@@ -177,8 +180,8 @@ def reprocess_document(
         db.commit()
     # Before queueing, or the event about the result could come first.
     emit_to_all(db, bus, audience, DOCUMENT_PROCESSED, data)
-    db.refresh(document)
     enqueue_processing(document_id)
+    db.refresh(document)
 
 
 def list_documents(

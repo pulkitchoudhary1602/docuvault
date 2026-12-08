@@ -18,8 +18,8 @@ Invoke-Drill -Name "postgres_pause" -Title "Postgres hangs" `
     -RequestsPerSecond $RequestsPerSecond `
     -Expected @(
         "health is always 200. ready is 503 ('unavailable').",
-        "All other requests should fail within seconds. But DB_STATEMENT_TIMEOUT_MS is enforced by Postgres itself, which is paused, so requests with an open connection may hang.",
-        "When all connections are in use, further requests fail after DB_POOL_TIMEOUT_SECONDS.",
+        "All other requests fail with 503 within seconds: DB_PING_TIMEOUT_SECONDS and DB_CONNECT_TIMEOUT_SECONDS notice that Postgres doesn't answer. Only queries that were running at that moment may take DB_STATEMENT_TIMEOUT_MS plus 2 s.",
+        "When there are too many requests, the others fail after REQUEST_QUEUE_TIMEOUT_SECONDS or DB_POOL_TIMEOUT_SECONDS.",
         "health must stay fast even if many requests hang.",
         "After the repair, everything works again without restarting the API."
     )

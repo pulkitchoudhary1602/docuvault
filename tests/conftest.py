@@ -72,7 +72,12 @@ os.environ["ENABLE_DOCS"] = ""
 os.environ["READINESS_CACHE_SECONDS"] = "0"
 os.environ["DB_STATEMENT_TIMEOUT_MS"] = "15000"
 os.environ["DB_WORKER_STATEMENT_TIMEOUT_MS"] = "60000"
-os.environ["DB_POOL_TIMEOUT_SECONDS"] = "10"
+os.environ["DB_POOL_TIMEOUT_SECONDS"] = "3"
+os.environ["DB_CONNECT_TIMEOUT_SECONDS"] = "3"
+os.environ["DB_PING_TIMEOUT_SECONDS"] = "2"
+os.environ["MAX_CONCURRENT_REQUESTS"] = "30"
+os.environ["REQUEST_QUEUE_TIMEOUT_SECONDS"] = "3"
+os.environ["CELERY_BROKER_TIMEOUT_SECONDS"] = "2"
 os.environ["S3_CONNECT_TIMEOUT_SECONDS"] = "3"
 os.environ["S3_READ_TIMEOUT_SECONDS"] = "10"
 os.environ["S3_MAX_ATTEMPTS"] = "2"
@@ -98,11 +103,12 @@ from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401  (registers the tables on Base.metadata)
 from app.api import health
+from app.api import metrics as metrics_api
 from app.core import metrics, rate_limit
 from app.core import redis as redis_module
 from app.core.circuit_breaker import CircuitBreaker
 from app.core.config import settings
-from app.core.redis import BreakerMixin, get_broker_redis, get_redis, get_redis_breaker
+from app.core.redis import BreakerMixin, get_redis, get_redis_breaker
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app as fastapi_app
@@ -314,7 +320,12 @@ def client(db_sessionmaker, storage, queued, queued_webhooks, redis_client, brok
     fastapi_app.dependency_overrides[get_db] = override_get_db
     fastapi_app.dependency_overrides[get_storage] = lambda: storage
     fastapi_app.dependency_overrides[get_redis] = lambda: redis_client
-    fastapi_app.dependency_overrides[get_broker_redis] = lambda: broker_client
+    fastapi_app.dependency_overrides[health.get_redis_client] = lambda: redis_client
+    fastapi_app.dependency_overrides[health.get_storage_factory] = lambda: lambda: storage
+    fastapi_app.dependency_overrides[metrics_api.get_session_factory] = (
+        lambda: db_sessionmaker
+    )
+    fastapi_app.dependency_overrides[metrics_api.get_broker] = lambda: broker_client
     fastapi_app.dependency_overrides[get_event_bus] = lambda: bus
     yield TestClient(fastapi_app)
     fastapi_app.dependency_overrides.clear()

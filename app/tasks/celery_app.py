@@ -38,8 +38,11 @@ celery_app.conf.update(
     task_time_limit=settings.CELERY_TASK_TIME_LIMIT,
     worker_hijack_root_logger=False,
     broker_connection_retry_on_startup=True,
-    # If Redis is down, fail quickly instead of keeping the upload request waiting.
-    broker_transport_options={"socket_connect_timeout": 2},
+    # If Redis is down or hangs, fail quickly instead of keeping the upload request waiting.
+    broker_transport_options={
+        "socket_connect_timeout": settings.CELERY_BROKER_TIMEOUT_SECONDS,
+        "socket_timeout": settings.CELERY_BROKER_TIMEOUT_SECONDS,
+    },
     task_publish_retry_policy={"max_retries": 1, "interval_start": 0.2},
     beat_schedule={
         name: {

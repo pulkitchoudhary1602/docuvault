@@ -58,7 +58,7 @@ In Grafana (http://localhost:3001), "DocuVault Overview":
 | Responses by status | 429 is fine, 5xx is not |
 | Search cache hit ratio, Searches by cache result | High for `search_cached`, close to 0 for `search_uncached` |
 | Search database latency p95 | The time that the cache saves |
-| Celery queue length | Should return to 0. If not, the worker is too slow |
+| Celery queue length (tasks of all kinds) | Should return to 0. If not, the worker is too slow |
 | Processing duration p95 | The worker's share of the time to ready |
 
 Its latencies can differ from k6's: Grafana measures inside the API, k6 from outside, with nginx.

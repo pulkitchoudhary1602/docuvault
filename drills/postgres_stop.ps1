@@ -18,6 +18,6 @@ Invoke-Drill -Name "postgres_stop" -Title "Postgres is down" `
     -RequestsPerSecond $RequestsPerSecond `
     -Expected @(
         "health is always 200. ready is 503 ('unavailable').",
-        "All other requests fail quickly with an error. Ideally that's 503, but the app doesn't handle database errors, so expect 500.",
+        "All other requests fail with 503 within seconds.",
         "After the repair, everything works again without restarting the API."
     )

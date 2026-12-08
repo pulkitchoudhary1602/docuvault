@@ -33,6 +33,6 @@ Invoke-Drill -Name "redis_pause" -Title "Redis hangs" `
         "Search, list and download links work. Searches have X-Cache BYPASS.",
         "The first requests wait for REDIS_SOCKET_TIMEOUT_SECONDS. After REDIS_BREAKER_FAILURE_THRESHOLD failures in a row, the circuit opens. From then on, they are fast.",
         "After the repair, the circuit closes within about REDIS_BREAKER_OPEN_SECONDS.",
-        "Uploads: should be accepted quickly, but the circuit doesn't cover the task queue, and its connections have no read timeout. They may hang.",
-        "If uploads hang, each keeps a database connection. Watch whether the other requests become slow too."
+        "Uploads are accepted (201), but take a few seconds (see CELERY_BROKER_TIMEOUT_SECONDS), because the circuit doesn't cover the task queue.",
+        "They don't slow down other requests."
     )

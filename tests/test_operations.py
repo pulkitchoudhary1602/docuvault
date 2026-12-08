@@ -568,6 +568,7 @@ SAFE = {
 }
 
 UNSAFE = [
+    ("DB_POOL_TIMEOUT_SECONDS", 25),
     ("SECRET_KEY", "k9k9k9k9"),
     ("SECRET_KEY", "changeme" * 5),
     ("SECRET_KEY", "my-secret-key-that-is-quite-long-really"),
@@ -702,7 +703,7 @@ def test_statement_timeout(test_database_url, monkeypatch, milliseconds):
         engine.dispose()
 
     assert timeout == {15000: "15s", 60000: "1min"}[milliseconds]
-    assert engine.pool._timeout == 10
+    assert engine.pool._timeout == 3
 
 
 # --- Docs ---

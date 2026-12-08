@@ -14,7 +14,7 @@ Import-Module (Join-Path $PSScriptRoot "lib/Drill.psm1") -Force
 
 $observe = {
     param($Context)
-    "Tasks waiting in the queue: $(Get-QueueLength $Context)"
+    "Tasks waiting in the queue (documents, webhooks and sweepers): $(Get-QueueLength $Context)"
 }
 
 $after = {
