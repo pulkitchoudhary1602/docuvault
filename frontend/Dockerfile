@@ -1,5 +1,5 @@
 # --- Build the web app ---
-FROM node:24.18.0-bookworm-slim AS build
+FROM node:26.14.0-bookworm-slim AS build
 
 WORKDIR /app
 COPY package.json package-lock.json ./
