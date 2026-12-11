@@ -2,11 +2,146 @@
 
 [![CI](https://github.com/pulkitchoudhary1602/docuvault/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pulkitchoudhary1602/docuvault/actions/workflows/ci.yml)
 
-A document storage platform with content search.
+A document storage platform that reads the text of your PDFs, Word files and scans, and lets you search inside them.
 
-## Getting started
+**Live demo:** https://app.20-239-202-181.sslip.io
 
-Requires Python 3.11+ and Docker Desktop. In PowerShell, from this folder:
+The demo runs on a small cloud VM that is sometimes stopped to save credit. If the link doesn't load, see the demo
+video below or contact me. Registration needs an invite code, which is available on request.
+
+## Demo
+
+![Demo](docs/images/demo.gif)
+
+Screenshots:
+
+- Upload: `docs/images/upload.png`
+- Search: `docs/images/search.png`
+- Sharing: `docs/images/sharing.png`
+- Activity log: `docs/images/activity.png`
+
+## Features
+
+- **Upload** PDF, DOCX and TXT files of up to 20 MB, by drag and drop. The type is checked against the file's content.
+- **Text extraction** in the background, per page. Scanned pages are read with OCR (Tesseract), with cleanup for photos.
+- **Search** in names and contents, with phrases, `OR`, `-word` and results while typing, highlighted matches and
+  snippets.
+- **Sharing** with other users (`view` or `edit`), and **public links** that work without an account.
+- **Activity log** of everything that happened to your documents.
+- **Live updates** over WebSockets, and **webhooks** with signed payloads and retries.
+- **Operations:** health checks, Prometheus metrics, a Grafana dashboard, rate limits, an invite code for
+  registration and a storage quota per user.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    browser[Browser] -->|HTTPS| caddy[Caddy]
+    caddy -->|app.DOMAIN| web["web: nginx + React app"]
+    caddy -->|"files.DOMAIN (signed downloads only)"| rustfs[(RustFS)]
+    web -->|"/api, WebSocket"| api["API: FastAPI"]
+    api --> postgres[(Postgres)]
+    api --> redis[(Redis)]
+    api --> rustfs
+    redis -->|task queue| worker["worker: Celery"]
+    beat["beat: Celery"] -->|sweepers, every minute| redis
+    worker --> postgres
+    worker --> rustfs
+    worker -->|events| redis
+```
+
+Redis is the task queue, the search cache, the rate limiter's counter and the channel for live updates. Postgres
+holds the documents' text and the search indexes. RustFS (S3-compatible) stores the files.
+
+The diagram shows production. Locally, nginx is reached directly, without Caddy.
+
+**From upload to search:**
+
+1. **Upload.** `POST /documents` checks the type, the content's signature, the size and the user's quota. It stores
+   the file in RustFS, and then inserts the document (`processing`) and its audit event in one transaction.
+2. **Queue.** After the commit, it puts a task in Redis. If Redis is down, the upload still succeeds, and a sweeper
+   queues it later.
+3. **Claim.** A worker claims the document with a single `UPDATE` that sets `started_at`. If the same task is in the
+   queue twice, the second one finds nothing to claim.
+4. **Extract.** The worker saves the text page by page. PDF pages with fewer than 20 characters are read with OCR.
+   Postgres turns each page into a `tsvector` column, which a GIN index covers.
+5. **Notify.** The document becomes `ready`. The search cache of everyone who can see it is invalidated, and an event
+   goes to their open WebSockets (through Redis) and to their webhooks.
+6. **Search.** `GET /search` matches pages with `websearch_to_tsquery` and names with `pg_trgm`, ranks them, and caches
+   the result in Redis for 60 seconds.
+
+## Design decisions and trade-offs
+
+- **Atomic claim and stuck-document sweeper:** a worker claims a document with one conditional `UPDATE`, and a sweeper
+  queues documents again that have been started for over 15 minutes, or waited 30 minutes for a worker, at most 3
+  times, so a crash or a lost task doesn't lose a document.
+- **Per-page `tsvector` with GIN:** the searchable text is a generated column per page, so Postgres keeps it current
+  by itself, and a match can point to the page it's on.
+- **Versioned search cache:** each user has a version number in the cache key, and any change to a document they can
+  see increments it, so outdated results are never served and need no deleting.
+- **Row-level locking for quotas:** before a new document is inserted, the user's row is locked (`FOR NO KEY UPDATE`)
+  and the total is checked again, so parallel uploads can't exceed the quota together.
+- **Append-only audit log:** events are written in the same transaction as the change, and the API can't edit or
+  delete them (only the retention job removes them, after 365 days by default).
+- **Rate limiting:** fixed windows per user or IP address are counted in Redis, and logins and registrations fall back
+  to a count in each process when Redis is down, so a Redis failure doesn't open the door to password guessing.
+- **Presigned URLs:** browsers download files straight from storage with links that are valid for 5 minutes, so the
+  API never streams file contents, and storage still needs no public access.
+
+## Reliability
+
+**Failure drills.** Scripts break one service at a time under load and measure what users see
+([docs/failure-drill.md](docs/failure-drill.md)). Seven of nine drills were run, and all seven recovered without
+restarting the app. Recovery times (from the repair until all requests worked): stopped worker 1.0 s, stopped Redis
+26.4 s, hanging Redis 15.7 s, stopped Postgres 0.9 s, hanging Postgres 0.3 s, stopped storage 6.6 s, and an API restart
+under load 12.1 s.
+
+The drills found a real bug: when Postgres hung, waiting requests used up the database connections and threads, and
+blocked each other even after Postgres was back. The fix was client-side time limits, a bounded wait for a connection,
+and a cap on concurrent requests with a 503 beyond it.
+
+| Postgres hangs | Before the fix | After the fix |
+| --- | --- | --- |
+| Recovery | Not within 90 s | 0.3 s |
+| Failed requests | 948 | 275 |
+| Errors during the failure | 500s, and timeouts after 20 s | 503, within 6.0 s |
+
+When Redis hung, uploads used to time out (6 of 9). After adding broker timeouts, all 9 were accepted.
+
+**Load test.** Search with 10 virtual users for 60 seconds, measured with k6 ([docs/load-test.md](docs/load-test.md)):
+
+| | With the cache | Without |
+| --- | --- | --- |
+| p50 | 14 ms | 61 ms |
+| p95 | 61 ms | 122 ms |
+| p99 | 183 ms | 320 ms |
+| Cache hit ratio | 93.1% | 0% |
+| Errors (not counting 429) | 0% | 0% |
+
+These are single runs on a laptop that also ran k6, not a measure of production capacity.
+
+## Known limitations
+
+- **English only:** the search uses Postgres's English dictionary, and OCR reads English by default.
+- **No typo tolerance:** a misspelled word isn't found.
+- **Offset pagination:** pages are counted with `limit` and `offset`, which gets slower deep into a list and can skip or
+  repeat items when documents change meanwhile.
+- **No password reset and no MFA.**
+- **One server:** the deployment has one of each service, so an update or a crash interrupts the app for a few seconds.
+- **Public links don't expire:** they work until the owner disables or replaces them.
+
+## Run locally
+
+Requires Docker Desktop (or Docker Engine with Compose 2.24 or newer). In PowerShell, from this folder:
+
+```powershell
+Copy-Item .env.example .env     # then set the passwords in .env (see below)
+docker compose -f docker-compose.stack.yml up -d --build
+```
+
+Open **http://127.0.0.1:8080**. More on this setup: [Running with Docker](#running-with-docker).
+
+To work on the code instead, run the services in Docker and the app on your computer. This requires Python 3.11+:
 
 ```powershell
 python -m venv venv
@@ -28,12 +163,14 @@ celery -A app.tasks.celery_app worker --loglevel=info --pool=solo
 ```
 
 In a third terminal, start beat. It makes the worker look for lost work every minute (see
-[Reliability](#reliability)). Run only one:
+[Sweepers](#sweepers)). Run only one:
 
 ```powershell
 .\venv\Scripts\Activate.ps1
 celery -A app.tasks.celery_app beat --loglevel=info
 ```
+
+For the web app, see [Frontend](#frontend).
 
 Set these in `.env` before starting:
 
@@ -66,6 +203,53 @@ password by itself. Letters and digits are best:
 `python -c "import secrets; print(secrets.token_hex(24))"`.
 
 Check http://localhost:8001/health, or browse the API docs at http://localhost:8001/docs.
+
+**Tests:** `pytest` for the backend, and `npm test` in `frontend/`. See [Tests](#tests).
+
+## Deployment
+
+[docs/deployment.md](docs/deployment.md) goes from a new Ubuntu 22.04 or 24.04 server (2 processors, 4 GB of memory)
+to a working https address. A script prepares the server: Docker, a user without sudo, a firewall that allows only
+SSH, HTTP and HTTPS, swap, automatic security updates and SSH with keys only. Another one generates all the secrets
+on the server. `docker-compose.prod.yml` adds Caddy to the same containers, which gets the certificates by itself and
+is the only service that can be reached from outside. `deploy.sh` updates the app, and `backup.sh` backs up the
+database and the files. The address can be your own domain, or a free name like `sslip.io` without one.
+
+## Tech stack
+
+| Part | Technology |
+| --- | --- |
+| API | Python 3.13, FastAPI, SQLAlchemy 2, Alembic, Pydantic |
+| Background jobs | Celery, with Redis as the broker |
+| Text extraction | PyMuPDF, python-docx, Tesseract (OCR) |
+| Database | PostgreSQL 16: full-text search, `pg_trgm` |
+| Cache, rate limits, live updates | Redis 7.4 |
+| File storage | RustFS (S3-compatible), through boto3 |
+| Frontend | React 19, TypeScript, Vite, Tailwind CSS, TanStack Query |
+| Serving | nginx, and Caddy for HTTPS in production |
+| Monitoring | Prometheus, Grafana |
+| Testing | pytest, Vitest, Testing Library, k6, failure-drill scripts in PowerShell |
+| CI | GitHub Actions: tests, migration checks, a Docker smoke test, gitleaks, pip-audit |
+
+## Project layout
+
+| Folder | Contents |
+| --- | --- |
+| `app/api/` | The HTTP and WebSocket endpoints |
+| `app/services/` | The logic: documents, search, sharing, links, audit log, webhooks, storage, OCR |
+| `app/tasks/` | Celery tasks: processing, webhook delivery, sweepers |
+| `app/core/` | Settings, rate limits, circuit breaker, metrics, logging, error handling |
+| `app/models/`, `alembic/` | Database tables, and their migrations |
+| `frontend/` | The React app, and its nginx configuration |
+| `tests/` | Backend tests |
+| `deploy/`, `scripts/deploy/` | Caddy and Prometheus for production, and the server scripts |
+| `loadtest/`, `drills/` | k6 load tests, and failure drills |
+| `observability/` | Prometheus and Grafana for development |
+| `docs/` | [Deployment](docs/deployment.md), [load test](docs/load-test.md), [failure drills](docs/failure-drill.md), [security review](docs/security-review.md) |
+
+# Reference
+
+The rest of this file describes each part in detail.
 
 ## Frontend
 
@@ -109,7 +293,7 @@ Because scripts can read it, the app must stay free of XSS. So never use `innerH
 ## Running with Docker
 
 This starts everything in containers, so it only needs Docker Desktop (or Docker Engine with
-Compose 2.24 or newer). Create `.env` as under [Getting started](#getting-started), and then:
+Compose 2.24 or newer). Create `.env` as under [Run locally](#run-locally), and then:
 
 ```powershell
 docker compose -f docker-compose.stack.yml build      # build the images
@@ -971,7 +1155,7 @@ the answer is `403`, whether the email is registered or not. Attempts are limite
 `GET /auth/registration` says whether a code is needed (`{"invite_code_required": true}`), so that the web app knows
 whether to ask for it.
 
-## Reliability
+## Reliability mechanisms
 
 ### Circuit breaker
 
@@ -1218,16 +1402,6 @@ celery_queue_length
 
 Run the tests with `pytest` (after `pip install -r requirements-dev.txt`). The search and sweeper tests use a separate `docuvault_test` database, and
 are skipped if Postgres isn't running (`pytest -m "not postgres"` leaves them out).
-
-## Performance and resilience
-
-- **[Load test](docs/load-test.md):** search has a p50 of 14 ms with the cache (93.1% hits) and 61 ms without.
-- **[Failure drill](docs/failure-drill.md):** we broke Redis, Postgres, storage, the worker and the API under
-  load. All seven drills run recovered without manual intervention.
-- **A hanging Postgres** used to block the app for over 90 s after it was back. Now the app recovers in about 1 s.
-- All numbers are single runs on a laptop. To run them yourself: [loadtest/](loadtest/README.md) and
-  [drills/](drills/README.md).
-- [Security review](docs/security-review.md): what a review of the code found, and what was fixed.
 
 ## Continuous integration
 
