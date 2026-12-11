@@ -6,19 +6,8 @@ A document storage platform that reads the text of your PDFs, Word files and sca
 
 **Live demo:** https://app.20-239-202-181.sslip.io
 
-The demo runs on a small cloud VM that is sometimes stopped to save credit. If the link doesn't load, see the demo
-video below or contact me. Registration needs an invite code, which is available on request.
-
-## Demo
-
-![Demo](docs/images/demo.gif)
-
-Screenshots:
-
-- Upload: `docs/images/upload.png`
-- Search: `docs/images/search.png`
-- Sharing: `docs/images/sharing.png`
-- Activity log: `docs/images/activity.png`
+The demo runs on a small cloud VM that is sometimes stopped to save credit. If the link doesn't load,
+contact me at pulkitchoudhary1602@gmail.com. Registration needs an invite code, which is available on request.
 
 ## Features
 
@@ -103,8 +92,10 @@ and a cap on concurrent requests with a 503 beyond it.
 | Postgres hangs | Before the fix | After the fix |
 | --- | --- | --- |
 | Recovery | Not within 90 s | 0.3 s |
-| Failed requests | 948 | 275 |
 | Errors during the failure | 500s, and timeouts after 20 s | 503, within 6.0 s |
+
+The first run kept failing for about 169 s and the second only during the 45 s outage, so their numbers of failed
+requests aren't comparable: the recovery time and the type of error are the meaningful comparison.
 
 When Redis hung, uploads used to time out (6 of 9). After adding broker timeouts, all 9 were accepted.
 
@@ -141,7 +132,7 @@ docker compose -f docker-compose.stack.yml up -d --build
 
 Open **http://127.0.0.1:8080**. More on this setup: [Running with Docker](#running-with-docker).
 
-To work on the code instead, run the services in Docker and the app on your computer. This requires Python 3.11+:
+To work on the code instead, run the services in Docker and the app on your computer. This requires Python 3.13:
 
 ```powershell
 python -m venv venv
