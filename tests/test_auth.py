@@ -175,6 +175,58 @@ def test_validation_errors_do_not_repeat_the_values(client):
     assert responses[0].json()["detail"][0]["loc"] == ["body", "password"]
 
 
+# --- Invite code ---
+
+INVITE_CODE = "open-sesame-42"
+
+
+def register_with_code(client, **values):
+    data = {"email": EMAIL, "password": PASSWORD, **values}
+    return client.post("/auth/register", json=data)
+
+
+def test_no_invite_code_needed(client):
+    assert client.get("/auth/registration").json() == {"invite_code_required": False}
+    assert register_with_code(client, invite_code="anything").status_code == 201
+
+
+@pytest.mark.parametrize("code", [INVITE_CODE, f" {INVITE_CODE}\n"])
+def test_right_invite_code(client, monkeypatch, code):
+    monkeypatch.setattr(settings, "REGISTRATION_INVITE_CODE", INVITE_CODE)
+
+    response = client.get("/auth/registration")
+
+    assert response.json() == {"invite_code_required": True}
+    assert register_with_code(client, invite_code=code).status_code == 201
+
+
+@pytest.mark.parametrize("email", [EMAIL, "registered@example.com"])
+@pytest.mark.parametrize(
+    "values",
+    [{}, *({"invite_code": code} for code in (None, "", "wrong", "\u00e9", INVITE_CODE.upper()))],
+)
+def test_wrong_invite_code(client, monkeypatch, values, email):
+    register(client, "registered@example.com")
+    monkeypatch.setattr(settings, "REGISTRATION_INVITE_CODE", INVITE_CODE)
+
+    response = register_with_code(client, email=email, **values)
+
+    # The same for registered emails
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Invalid invite code"}
+    assert login(client).status_code == 401
+
+
+def test_guessing_invite_codes_is_limited(client, monkeypatch):
+    monkeypatch.setattr(settings, "REGISTRATION_INVITE_CODE", INVITE_CODE)
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT", 2)
+
+    codes = ["wrong", "wrong", INVITE_CODE]
+    responses = [register_with_code(client, invite_code=code) for code in codes]
+
+    assert [response.status_code for response in responses] == [403, 403, 429]
+
+
 # --- Failed logins per account ---
 
 

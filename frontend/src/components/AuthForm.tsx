@@ -19,7 +19,8 @@ interface Props {
   submittingLabel: string
   passwordHint?: string
   passwordAutoComplete: 'current-password' | 'new-password'
-  onSubmit: (email: string, password: string) => Promise<void>
+  askForInviteCode?: boolean
+  onSubmit: (email: string, password: string, inviteCode?: string) => Promise<void>
 }
 
 /** The page for logging in or registering: a folder with a tab for each. */
@@ -30,8 +31,13 @@ export default function AuthForm(props: Props) {
 
   const emailRef = useRef<HTMLInputElement>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
+  const inviteCodeRef = useRef<HTMLInputElement>(null)
   const [email, setEmail] = useState(state?.email ?? '')
   const [password, setPassword] = useState('')
+  const [inviteCode, setInviteCode] = useState('')
+  // The server asked for it, although we didn't know that it's needed.
+  const [inviteCodeDemanded, setInviteCodeDemanded] = useState(false)
+  const askForInviteCode = props.askForInviteCode || inviteCodeDemanded
   const [errors, setErrors] = useState<FieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -44,6 +50,7 @@ export default function AuthForm(props: Props) {
     setErrors(fieldErrors)
     if (fieldErrors.email) emailRef.current?.focus()
     else if (fieldErrors.password) passwordRef.current?.focus()
+    else if (fieldErrors.inviteCode) inviteCodeRef.current?.focus()
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -51,17 +58,20 @@ export default function AuthForm(props: Props) {
     if (submitting) return
     const trimmedEmail = email.trim()
     const problems = validateCredentials(trimmedEmail, password)
+    const code = askForInviteCode ? inviteCode.trim() : undefined
+    if (code === '') problems.inviteCode = 'Enter your invite code.'
     setFormError(null)
     showErrors(problems)
-    if (problems.email || problems.password) return
+    if (problems.email || problems.password || problems.inviteCode) return
 
     setSubmitting(true)
     try {
-      await props.onSubmit(trimmedEmail, password)
+      await props.onSubmit(trimmedEmail, password, code)
     } catch (error) {
       const fieldErrors = error instanceof ApiError ? serverFieldErrors(error) : {}
+      if (fieldErrors.inviteCode) setInviteCodeDemanded(true)
       showErrors(fieldErrors)
-      if (!fieldErrors.email && !fieldErrors.password) {
+      if (!fieldErrors.email && !fieldErrors.password && !fieldErrors.inviteCode) {
         setFormError(error instanceof Error ? error.message : 'Something went wrong.')
         // Wrong email or password: most likely the password.
         if (error instanceof ApiError && error.status === 401) passwordRef.current?.select()
@@ -119,12 +129,28 @@ export default function AuthForm(props: Props) {
               hint={props.passwordHint}
               error={errors.password}
             />
+            {askForInviteCode && (
+              <TextField
+                ref={inviteCodeRef}
+                label="Invite code"
+                name="invite-code"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                maxLength={256}
+                required
+                value={inviteCode}
+                onChange={(event) => setInviteCode(event.target.value)}
+                hint="You need a code to create an account here."
+                error={errors.inviteCode}
+              />
+            )}
             <button type="submit" disabled={submitting} className="button-primary w-full">
               {submitting ? props.submittingLabel : props.submitLabel}
             </button>
             {/* Tells screen readers about errors that are shown next to the fields. */}
             <p role="alert" className="sr-only">
-              {[errors.email, errors.password].filter(Boolean).join(' ')}
+              {[errors.email, errors.password, errors.inviteCode].filter(Boolean).join(' ')}
             </p>
           </form>
         </div>

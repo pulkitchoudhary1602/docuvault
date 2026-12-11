@@ -5,6 +5,10 @@ export interface User {
   created_at: string
 }
 
+export interface RegistrationInfo {
+  invite_code_required: boolean
+}
+
 export interface Token {
   access_token: string
   token_type: string

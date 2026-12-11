@@ -1,0 +1,85 @@
+# Caddy gets the HTTPS certificates by itself, renews them, and redirects http to https.
+# {$NAME} is replaced by the environment variable, see docker-compose.prod.yml.
+{
+	{$EMAIL_OPTION}
+	admin off
+	grace_period 5s
+
+	servers {
+		timeouts {
+			read_header 10s
+		}
+	}
+
+	# There are no access logs. Errors are logged, but without addresses and headers: they can
+	# contain the tokens of public links, and the signatures of downloads.
+	log default {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers delete
+			}
+		}
+	}
+}
+
+(headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		-Server
+		-Via
+		# Last, so that they replace those of the app instead of being sent twice
+		defer
+	}
+}
+
+# The app: the web pages, /api and WebSockets (which need nothing special)
+app.{$DOMAIN} {
+	import headers
+
+	# Only for Prometheus, which doesn't come through here
+	@metrics path /metrics /metrics/* /api/metrics /api/metrics/*
+	respond @metrics 404
+
+	request_body {
+		# The same as for nginx. There, "21m" means 21 MiB. Here it would be 21 MB, hence the "ib".
+		max_size {$MAX_BODY_SIZE}ib
+	}
+
+	reverse_proxy web:8080
+}
+
+# File downloads. The rest of the storage API isn't public: only links that the app has signed.
+files.{$DOMAIN} {
+	import headers
+	header Content-Security-Policy "default-src 'none'; sandbox"
+
+	@download {
+		method GET
+		path /{$S3_BUCKET}/*
+		query X-Amz-Signature=*
+	}
+	handle @download {
+		reverse_proxy rustfs:9000 {
+			# The signature includes the host, so it must be the one that the browser used.
+			header_up Host {http.request.hostport}
+			header_up -Authorization
+			header_up -Cookie
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+
+# For the health check, inside the container
+http://:2021 {
+	bind 127.0.0.1
+	respond 200
+}

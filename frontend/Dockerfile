@@ -16,10 +16,12 @@ USER root
 RUN echo "Security updates: $SECURITY_UPDATES" && apk upgrade --no-cache
 USER 101
 
+# DOCUVAULT_TRUSTED_PROXY: the address or subnet of a proxy in front of it. By default, none.
 # At startup, the image fills in the variables of the template. Only those that start with
 # DOCUVAULT_, because nginx has variables of its own.
 ENV NGINX_ENVSUBST_FILTER=^DOCUVAULT_ \
-    DOCUVAULT_MAX_BODY_SIZE=21m
+    DOCUVAULT_MAX_BODY_SIZE=21m \
+    DOCUVAULT_TRUSTED_PROXY=127.0.0.1
 
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
 COPY nginx/security-headers.inc /etc/nginx/security-headers.inc

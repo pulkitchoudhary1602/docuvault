@@ -1,7 +1,10 @@
+import hmac
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.security import hash_password, verify_password
 from app.models import User
 
@@ -12,6 +15,19 @@ DUMMY_PASSWORD_HASH = hash_password("dummy-password")
 
 class EmailAlreadyRegisteredError(Exception):
     """A user with this email already exists."""
+
+
+class WrongInviteCodeError(Exception):
+    """The invite code is wrong or missing."""
+
+
+def check_invite_code(code: str | None) -> None:
+    expected = settings.REGISTRATION_INVITE_CODE
+    if not expected:
+        return
+    # compare_digest always takes equally long, so the time doesn't reveal parts of the code.
+    if not hmac.compare_digest((code or "").strip().encode(), expected.encode()):
+        raise WrongInviteCodeError
 
 
 def normalize_email(email: str) -> str:

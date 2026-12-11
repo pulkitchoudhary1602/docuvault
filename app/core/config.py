@@ -15,6 +15,10 @@ def to_upper(value: object) -> object:
     return value.upper() if isinstance(value, str) else value
 
 
+def strip(value: object) -> object:
+    return value.strip() if isinstance(value, str) else value
+
+
 def empty_to_none(value: object) -> object:
     return None if value == "" else value
 
@@ -68,6 +72,9 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
 
+    # If set, only people who know it can register.
+    REGISTRATION_INVITE_CODE: Annotated[str, BeforeValidator(strip)] = ""
+
     S3_ACCESS_KEY: str  # no default, like SECRET_KEY
     S3_SECRET_KEY: str
     S3_ENDPOINT_URL: str = "http://localhost:9010"
@@ -79,6 +86,8 @@ class Settings(BaseSettings):
     S3_READ_TIMEOUT_SECONDS: float = Field(default=10, gt=0)  # waiting for more data
     S3_MAX_ATTEMPTS: int = Field(default=2, gt=0)
     MAX_UPLOAD_MB: int = 20
+    # All documents of a user together. 0 means no limit.
+    USER_STORAGE_QUOTA_MB: int = Field(default=0, ge=0)
 
     # For all Redis URLs that don't contain a password. Use redis_url and redis_cache_url!
     REDIS_PASSWORD: str = ""
@@ -284,6 +293,8 @@ MIN_SECRET_LENGTHS = {
     "METRICS_TOKEN": 24,
 }
 
+MIN_INVITE_CODE_LENGTH = 8
+
 ALLOWED_ALGORITHMS = ("HS256", "HS384", "HS512")
 
 
@@ -310,6 +321,10 @@ def validate_production_settings(settings: Settings) -> None:
         problem = find_secret_problem(name, getattr(settings, name) or "")
         if problem:
             problems.append(problem)
+    if 0 < len(settings.REGISTRATION_INVITE_CODE) < MIN_INVITE_CODE_LENGTH:
+        problems.append(
+            f"REGISTRATION_INVITE_CODE must have at least {MIN_INVITE_CODE_LENGTH} characters"
+        )
     if settings.ALGORITHM not in ALLOWED_ALGORITHMS:
         problems.append("ALGORITHM must be " + " or ".join(ALLOWED_ALGORITHMS))
     if settings.DEBUG:

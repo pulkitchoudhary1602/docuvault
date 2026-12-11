@@ -15,6 +15,8 @@ os.environ["S3_PUBLIC_ENDPOINT_URL"] = ""
 os.environ["REDIS_PASSWORD"] = ""
 os.environ.pop("PROMETHEUS_MULTIPROC_DIR", None)
 os.environ["MAX_UPLOAD_MB"] = "20"
+os.environ["USER_STORAGE_QUOTA_MB"] = "0"
+os.environ["REGISTRATION_INVITE_CODE"] = ""
 os.environ["MAX_EXTRACTED_PAGES"] = "2000"
 os.environ["TXT_PAGE_CHARS"] = "3000"
 os.environ["MAX_REQUEST_BODY_BYTES"] = "1048576"

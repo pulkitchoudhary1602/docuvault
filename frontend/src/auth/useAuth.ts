@@ -9,7 +9,7 @@ export interface Auth {
   startupError: string | null
   retry: () => void
   login: (email: string, password: string) => Promise<void>
-  register: (email: string, password: string) => Promise<void>
+  register: (email: string, password: string, inviteCode?: string) => Promise<void>
   logout: () => void
 }
 

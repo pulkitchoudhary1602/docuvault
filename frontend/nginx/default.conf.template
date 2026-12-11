@@ -25,9 +25,9 @@ server {
     client_max_body_size ${DOCUVAULT_MAX_BODY_SIZE};
 
     # Behind another proxy (for TLS), every request seems to come from that proxy, and all users
-    # share one rate limit. If so, uncomment these and insert the proxy's address:
-    # set_real_ip_from 172.16.0.0/12;
-    # real_ip_header X-Forwarded-For;
+    # would share one rate limit. So believe what it says about the client's address.
+    set_real_ip_from ${DOCUVAULT_TRUSTED_PROXY};
+    real_ip_header X-Forwarded-For;
 
     gzip on;
     gzip_vary on;

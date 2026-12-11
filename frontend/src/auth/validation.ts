@@ -3,6 +3,7 @@ import type { ApiError } from '../api/client'
 export interface FieldErrors {
   email?: string
   password?: string
+  inviteCode?: string
 }
 
 // The server checks more thoroughly. This only catches typing mistakes early.
@@ -30,6 +31,7 @@ export function validateCredentials(email: string, password: string): FieldError
 /** The parts of a server error that belong to a certain field. */
 export function serverFieldErrors(error: ApiError): FieldErrors {
   if (error.status === 409) return { email: error.message }
+  if (error.status === 403) return { inviteCode: error.message }
   const errors: FieldErrors = {}
   for (const { loc, msg } of error.issues) {
     const field = loc.at(-1)

@@ -175,11 +175,14 @@ The trade-off: the API's image also contains Tesseract, which only the worker ne
 
 ### Production notes
 
+**[docs/deployment.md](docs/deployment.md)** explains step by step how to run it on a small server, with HTTPS. It takes
+care of the first four points. For other setups:
+
 - Set `APP_ENV=production`, `DEBUG=false` and `LOG_FORMAT=json`. The app then refuses
   [unsafe settings](#running-in-production), and `METRICS_TOKEN` is required.
 - **TLS:** put a reverse proxy with HTTPS in front of port 8080, and of port 9020 for storage. Then
-  let nginx know its address, so that rate limits apply to each user and not to the proxy: see
-  `set_real_ip_from` in `frontend/nginx/default.conf.template`.
+  let nginx know its address, so that rate limits apply to each user and not to the proxy: set the
+  environment variable `DOCUVAULT_TRUSTED_PROXY` of `web` to that address, or to its subnet.
 - **HSTS:** set the header `Strict-Transport-Security` in that proxy.
 - **Its logs:** make it not log the paths `/s/` and `/api/public/`, which contain the tokens of
   [public links](#link-sharing).
@@ -799,6 +802,7 @@ A file that exceeds a limit becomes a failed document with the reason. It's not 
 | --- | --- | --- |
 | `MAX_REQUEST_BODY_BYTES` | 1048576 (1 MB) | For all requests except uploads |
 | `MAX_UPLOAD_MB` | 20 | For an uploaded file (64 KB more for the whole request) |
+| `USER_STORAGE_QUOTA_MB` | 0 (no limit) | For all documents of a user together. More are answered with `413`. Shared documents count for their owner |
 | `DOCX_MAX_ENTRIES` | 1000 | Files inside a DOCX file |
 | `DOCX_MAX_UNCOMPRESSED_BYTES` | 104857600 (100 MB) | Size of all of them, unpacked |
 | `DOCX_MAX_PART_BYTES` | 52428800 (50 MB) | Size of each, unpacked |
@@ -835,6 +839,7 @@ With `APP_ENV=production`, the API, the worker and beat refuse to start if:
 - `ALGORITHM` is not `HS256`, `HS384` or `HS512`
 - `DEBUG` or `WEBHOOK_ALLOW_PRIVATE_NETWORKS` is true
 - `RATE_LIMIT_ENABLED` is false
+- `REGISTRATION_INVITE_CODE` is set, but shorter than 8 characters
 - `REQUEST_QUEUE_TIMEOUT_SECONDS`, `DB_POOL_TIMEOUT_SECONDS`, `DB_PING_TIMEOUT_SECONDS` and
   `DB_CONNECT_TIMEOUT_SECONDS` add up to more than 30
 
@@ -937,6 +942,7 @@ Processing a document may take `OCR_TOTAL_TIMEOUT_SECONDS` longer, see [OCR](#oc
 | `LOG_FORMAT` | `console` | Or `json` |
 | `CORS_ORIGINS` | none | Websites that may call the API from a browser, separated by commas |
 | `ENABLE_DOCS` | only in development | Whether the API docs and the demo page can be opened |
+| `REGISTRATION_INVITE_CODE` | none | If set, only people who know it can [register](#invite-code) |
 | `READINESS_CACHE_SECONDS` | 3 | How long `/health/ready` keeps its result |
 | `DB_POOL_SIZE` | 5 | Database connections to keep open, per process |
 | `DB_MAX_OVERFLOW` | 10 | Extra connections when it's busy |
@@ -955,6 +961,15 @@ Processing a document may take `OCR_TOTAL_TIMEOUT_SECONDS` longer, see [OCR](#oc
 | `SHUTDOWN_GRACE_SECONDS` | 10 | Time limit for the app's cleanup |
 | `CELERY_TASK_SOFT_TIME_LIMIT` | 120 | Seconds until a task is stopped |
 | `CELERY_TASK_TIME_LIMIT` | 150 | Seconds until it's killed |
+
+### Invite code
+
+If `REGISTRATION_INVITE_CODE` is set, `POST /auth/register` needs the same value in `invite_code`. If it's wrong or missing,
+the answer is `403`, whether the email is registered or not. Attempts are limited like other registrations
+(`AUTH_RATE_LIMIT`). Existing users can log in without it.
+
+`GET /auth/registration` says whether a code is needed (`{"invite_code_required": true}`), so that the web app knows
+whether to ask for it.
 
 ## Reliability
 

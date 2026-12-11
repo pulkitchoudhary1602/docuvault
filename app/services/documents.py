@@ -58,6 +58,10 @@ class FileTooLargeError(Exception):
     """The file is larger than MAX_UPLOAD_MB."""
 
 
+class StorageQuotaExceededError(Exception):
+    """The user's documents would be larger than USER_STORAGE_QUOTA_MB."""
+
+
 class InvalidFilenameError(Exception):
     """The filename has no usable characters."""
 
@@ -90,6 +94,29 @@ def check_signature(fileobj: BinaryIO, content_type: str) -> None:
         raise WrongSignatureError
 
 
+def check_quota(db: Session, owner_id: uuid.UUID, size_bytes: int) -> None:
+    """Raise StorageQuotaExceededError if there's no space for another file."""
+    quota = settings.USER_STORAGE_QUOTA_MB * 1024 * 1024
+    if not quota:
+        return
+    used = db.scalar(
+        select(func.coalesce(func.sum(Document.size_bytes), 0)).where(
+            Document.owner_id == owner_id
+        )
+    )
+    if used + size_bytes > quota:
+        raise StorageQuotaExceededError
+
+
+def lock_quota(db: Session, owner_id: uuid.UUID) -> None:
+    """Make the user's other uploads wait until we commit, so they can't share the same space."""
+    if settings.USER_STORAGE_QUOTA_MB:
+        # key_share: doesn't block others that only refer to the user.
+        db.execute(
+            select(User.id).where(User.id == owner_id).with_for_update(key_share=True)
+        )
+
+
 def create_document(
     db: Session,
     storage: StorageService,
@@ -108,6 +135,7 @@ def create_document(
     check_signature(fileobj, content_type)
 
     owner_id, document_id = owner.id, uuid.uuid4()
+    check_quota(db, owner_id, size_bytes)
     key = f"{owner_id}/{document_id}/{filename}"
     # Give back the database connection. Storage may be slow, and others need it.
     db.rollback()
@@ -123,6 +151,9 @@ def create_document(
         status="processing",
     )
     try:
+        # Again, because there may have been other uploads meanwhile.
+        lock_quota(db, owner_id)
+        check_quota(db, owner_id, size_bytes)
         db.add(document)
         audit.record(db, Action.DOCUMENT_UPLOADED, document, actor=owner)
         db.commit()

@@ -9,6 +9,11 @@ from app.schemas.text import SafeText
 class UserCreate(BaseModel):
     email: EmailStr
     password: SafeText = Field(min_length=8, max_length=128)
+    invite_code: SafeText | None = Field(default=None, max_length=256)
+
+
+class RegistrationInfo(BaseModel):
+    invite_code_required: bool
 
 
 class UserRead(BaseModel):

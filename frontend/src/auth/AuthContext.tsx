@@ -68,10 +68,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   const register = useCallback(
-    async (email: string, password: string) => {
+    async (email: string, password: string, inviteCode?: string) => {
       await request<User>('/auth/register', {
         method: 'POST',
-        body: { email, password },
+        body: { email, password, invite_code: inviteCode || undefined },
         auth: false,
       })
       try {

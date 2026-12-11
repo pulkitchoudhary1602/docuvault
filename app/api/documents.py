@@ -127,6 +127,14 @@ def upload_document(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=f"File is larger than {settings.MAX_UPLOAD_MB} MB",
         ) from exc
+    except document_service.StorageQuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=(
+                f"Your documents can have {settings.USER_STORAGE_QUOTA_MB} MB in total. "
+                "Delete some to make space"
+            ),
+        ) from exc
     # Its name can be found right away, even before the text is extracted.
     bump_search_version(redis, user.id)
     return DocumentRead.from_document(document, "owner")

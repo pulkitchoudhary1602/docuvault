@@ -1,0 +1,164 @@
+# Production on one small server, with HTTPS. See docs/deployment.md. It changes and adds to
+# docker-compose.stack.yml, and gets its settings from .env.production. Always use both files:
+#   bash scripts/deploy/compose.sh up -d
+#
+# Needs Docker Compose 2.24.4 or newer, for "!reset" (remove what the first file says) and
+# "!override" (replace it).
+name: docuvault-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+# These can't be forgotten or changed by mistake in .env.production.
+x-environment: &environment
+  APP_ENV: production
+  DEBUG: "false"
+  LOG_FORMAT: json
+  ENABLE_DOCS: "false"
+  S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:?set S3_PUBLIC_ENDPOINT_URL in .env.production}
+
+# The memory limits add up to about 3.1 GB, and leave the rest of 4 GB to the system.
+services:
+  caddy:  # HTTPS. The only service that can be reached from outside.
+    image: caddy:2.11.9-alpine
+    environment:  # no secrets
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env.production}
+      # A whole line of the Caddyfile, or nothing
+      EMAIL_OPTION: ${ACME_EMAIL:+email ${ACME_EMAIL}}
+      MAX_BODY_SIZE: ${WEB_MAX_BODY_SIZE:-21m}
+      S3_BUCKET: ${S3_BUCKET:-docuvault}
+    networks: [edge]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"  # HTTP/3
+    volumes:
+      # The folder and not the file, which "git pull" would replace.
+      - ./deploy/caddy:/etc/caddy:ro
+      - caddy_data:/data  # the certificates
+      - caddy_config:/config
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2021/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      web:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+
+  web:
+    ports: !reset []
+    networks: [public, edge]
+    environment:
+      DOCUVAULT_TRUSTED_PROXY: 172.30.250.0/24  # the network "edge"
+    mem_limit: 64m
+    logging: *logging
+
+  rustfs:
+    ports: !reset []
+    networks: [internal, public, edge]
+    mem_limit: 512m
+    logging: *logging
+
+  postgres:
+    mem_limit: 512m
+    logging: *logging
+
+  redis:
+    mem_limit: 192m
+    logging: *logging
+
+  migrate:
+    env_file: !override [.env.production]
+    environment: *environment
+    mem_limit: 256m
+    logging: *logging
+
+  api:
+    env_file: !override [.env.production]
+    environment: *environment
+    mem_limit: 512m
+    logging: *logging
+
+  worker:
+    env_file: !override [.env.production]
+    environment: *environment
+    mem_limit: 1024m
+    logging: *logging
+
+  beat:
+    env_file: !override [.env.production]
+    environment: *environment
+    mem_limit: 256m
+    logging: *logging
+
+  # --- Optional: bash scripts/deploy/compose.sh --profile monitoring up -d ---
+  # They publish no ports. To open Grafana, see docs/deployment.md.
+
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
+    networks: [public, monitoring]
+    volumes:
+      - ./deploy/prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    secrets: [metrics_token]
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *logging
+
+  grafana:
+    profiles: [monitoring]
+    image: grafana/grafana:12.1.1
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env.production}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    networks:
+      monitoring:
+        ipv4_address: 172.30.251.10
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *logging
+
+networks:
+  edge:  # what Caddy can reach
+    ipam:
+      config:
+        - subnet: 172.30.250.0/24
+  monitoring:
+    ipam:
+      config:
+        - subnet: 172.30.251.0/24
+
+volumes:
+  caddy_data:
+  caddy_config:
+  prometheus_data:
+  grafana_data:
+
+secrets:
+  metrics_token:
+    environment: METRICS_TOKEN

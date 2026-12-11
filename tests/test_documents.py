@@ -108,6 +108,41 @@ def test_upload_size_limit(client, alice, storage, monkeypatch):
     assert upload(client, alice, content=b"x" * limit).status_code == 201
 
 
+MB = 1024 * 1024
+
+
+def test_storage_quota(client, alice, bob, storage, monkeypatch):
+    monkeypatch.setattr(settings, "USER_STORAGE_QUOTA_MB", 2)
+    first = upload(client, alice, content=b"x" * MB).json()
+    assert upload(client, alice, content=b"x" * MB).status_code == 201
+
+    response = upload(client, alice, content=b"x")
+
+    assert response.status_code == 413
+    assert response.json()["detail"].startswith("Your documents can have 2 MB in total")
+    assert storage.upload_count == 2
+    assert upload(client, bob).status_code == 201
+
+    client.delete(f"/documents/{first['id']}", headers=alice)
+    assert upload(client, alice, content=b"x" * MB).status_code == 201
+
+
+def test_storage_quota_with_uploads_at_the_same_time(client, alice, storage, monkeypatch):
+    monkeypatch.setattr(settings, "USER_STORAGE_QUOTA_MB", 1)
+    real_upload = storage.upload
+
+    def upload_during_another(*args):
+        monkeypatch.setattr(storage, "upload", real_upload)
+        assert upload(client, alice, content=b"x" * MB).status_code == 201
+        real_upload(*args)
+
+    monkeypatch.setattr(storage, "upload", upload_during_another)
+
+    assert upload(client, alice, content=b"x" * MB).status_code == 413
+    assert len(storage.files) == 1
+    assert client.get("/documents", headers=alice).json()["total"] == 1
+
+
 def test_upload_empty_file(client, alice, storage):
     assert upload(client, alice, content=b"").status_code == 400
     assert storage.files == {}
