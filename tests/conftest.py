@@ -145,8 +145,8 @@ class FakeStorage:
     def delete(self, key):
         self.files.pop(key, None)
 
-    def presigned_download_url(self, key, filename, expires_seconds=300):
-        return f"http://storage.test/{key}"
+    def presigned_download_url(self, key, filename, expires_seconds=300, inline_type=None):
+        return f"http://storage.test/{key}" + ("?inline" if inline_type else "")
 
 
 @pytest.fixture

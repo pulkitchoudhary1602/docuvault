@@ -306,7 +306,7 @@ def test_queue_down(client, owner, rows, monkeypatch):
 
 
 def test_all_actions_are_strings_with_a_prefix():
-    assert len(Action) == 15
+    assert len(Action) == 17
     assert {action.split(".")[0] for action in Action} == {"document", "share", "link"}
 
 

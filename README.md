@@ -649,6 +649,7 @@ Both have `limit` and `offset`. Times need a time zone, like `2026-01-31T12:00:0
 | `document.uploaded`, `document.deleted` | |
 | `document.renamed` | `old_name`, `new_name` |
 | `document.downloaded` (by a user) | |
+| `document.viewed` (by a user, opened in the browser) | |
 | `document.processed` | `page_count`, `method`, `ocr_pages`, `truncated` |
 | `document.reprocess_requested` | |
 | `document.failed` | `reason` |
@@ -657,9 +658,10 @@ Both have `limit` and `offset`. Times need a time zone, like `2026-01-31T12:00:0
 | `share.removed` (by the owner), `share.left` | |
 | `link.enabled`, `link.regenerated`, `link.disabled` | |
 | `link.downloaded` (with a public link) | |
+| `link.viewed` (with a public link, opened in the browser) | |
 
 `actor_email` is who did it. It's null for the system (`document.processed`, `document.failed`)
-and for `link.downloaded`.
+and for `link.downloaded` and `link.viewed`.
 
 **What isn't recorded.** For public links: the token, the IP address and the browser, because
 the owner has no right to know who visitors are. Also not recorded: looking at a document's

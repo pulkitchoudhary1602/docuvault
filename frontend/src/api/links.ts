@@ -31,6 +31,6 @@ export function getPublicDocument(token: string, signal?: AbortSignal) {
   return publicRequest<PublicDocument>(token, '', signal)
 }
 
-export function getPublicDownloadUrl(token: string) {
-  return publicRequest<DownloadUrl>(token, '/download')
+export function getPublicDownloadUrl(token: string, { inline = false }: { inline?: boolean } = {}) {
+  return publicRequest<DownloadUrl>(token, inline ? '/download?inline=true' : '/download')
 }

@@ -1,7 +1,7 @@
 import type { DocumentStatus, SearchDocument } from '../api/types'
 import { AccessBadge, StatusBadge } from '../documents/badges'
-import { useDownloadDocument } from '../documents/queries'
-import { fileTypeName } from '../lib/files'
+import { useDownloadDocument, useViewDocument } from '../documents/queries'
+import { canView, fileTypeName } from '../lib/files'
 import Highlighted from './Highlighted'
 import MatchBadges from './MatchBadges'
 import Snippet from './Snippet'
@@ -13,6 +13,7 @@ const STATUS_NOTES: Partial<Record<DocumentStatus, string>> = {
 
 export default function SearchResult({ result }: { result: SearchDocument }) {
   const download = useDownloadDocument()
+  const viewFile = useViewDocument()
   const { document_id: id, filename, match_count: count } = result
 
   return (
@@ -21,15 +22,28 @@ export default function SearchResult({ result }: { result: SearchDocument }) {
         <h2 className="min-w-0 text-lg font-bold wrap-anywhere">
           <Highlighted text={result.filename_highlighted} />
         </h2>
-        <button
-          type="button"
-          className="button-link ml-auto"
-          aria-label={`Download ${filename}`}
-          disabled={download.isPending}
-          onClick={() => download.mutate({ id, filename })}
-        >
-          Download
-        </button>
+        <div className="ml-auto flex gap-x-2">
+          {canView(result.content_type) && (
+            <button
+              type="button"
+              className="button-link"
+              aria-label={`View ${filename}`}
+              disabled={viewFile.isPending}
+              onClick={() => viewFile.mutate({ id, filename })}
+            >
+              View
+            </button>
+          )}
+          <button
+            type="button"
+            className="button-link"
+            aria-label={`Download ${filename}`}
+            disabled={download.isPending}
+            onClick={() => download.mutate({ id, filename })}
+          >
+            Download
+          </button>
+        </div>
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-muted">
         <span>{fileTypeName(filename)}</span>

@@ -12,7 +12,10 @@ export const GROUPS = {
     actions: ['share.added', 'share.changed', 'share.removed', 'share.left'],
   },
   links: { label: 'Links', actions: ['link.enabled', 'link.regenerated', 'link.disabled'] },
-  downloads: { label: 'Downloads', actions: ['document.downloaded', 'link.downloaded'] },
+  downloads: {
+    label: 'Downloads and views',
+    actions: ['document.downloaded', 'link.downloaded', 'document.viewed', 'link.viewed'],
+  },
   processing: { label: 'Processing', actions: ['document.processed', 'document.failed'] },
 }
 

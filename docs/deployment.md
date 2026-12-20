@@ -263,6 +263,7 @@ the certificates.
 | Problem | Look here |
 | --- | --- |
 | Downloads fail with `SignatureDoesNotMatch` | `S3_PUBLIC_ENDPOINT_URL` isn't exactly `https://files.DOMAIN`, or Caddy changes the `Host` header |
+| A PDF opened with "view" is blank or downloaded | The Caddyfile gives inline PDFs a policy without `sandbox`. If the browser still refuses, its console names the rule (Content-Security-Policy or X-Frame-Options) |
 | Downloads fail with a plain 404 | The link isn't signed, or `S3_BUCKET` isn't the same for Caddy and the app |
 | A service restarts again and again | Its logs. In `docker inspect`, `OOMKilled: true` means that its `mem_limit` is too low |
 | "Pool overlaps with other one on this address space" | Your network uses 172.30.250.0/24 or 172.30.251.0/24. Change all places in `docker-compose.prod.yml` |

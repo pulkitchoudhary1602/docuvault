@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react'
 import ActivityDialog from '../activity/ActivityDialog'
 import ConfirmDialog from '../components/ConfirmDialog'
-import { fileTypeName } from '../lib/files'
+import { canView, fileTypeName } from '../lib/files'
 import { formatBytes, formatFullDate, formatRelativeTime } from '../lib/format'
 import { useLeaveDocument } from '../sharing/queries'
 import ShareDialog from '../sharing/ShareDialog'
@@ -10,6 +10,7 @@ import {
   useDeleteDocument,
   useDownloadDocument,
   useRenameDocument,
+  useViewDocument,
   type DocumentView,
   type ListedDocument,
 } from './queries'
@@ -90,6 +91,7 @@ function useNameAndActions(document: ListedDocument): { name: ReactNode; actions
   const [confirmingLeave, setConfirmingLeave] = useState(false)
   const renameButton = useRef<HTMLButtonElement>(null)
   const download = useDownloadDocument()
+  const viewFile = useViewDocument()
   const rename = useRenameDocument()
   const remove = useDeleteDocument()
   const leave = useLeaveDocument(document)
@@ -115,6 +117,17 @@ function useNameAndActions(document: ListedDocument): { name: ReactNode; actions
 
   const actions = (
     <div className="flex flex-wrap gap-x-2 gap-y-1">
+      {canView(document.content_type) && (
+        <button
+          type="button"
+          className="button-link"
+          aria-label={`View ${filename}`}
+          disabled={viewFile.isPending}
+          onClick={() => viewFile.mutate(document)}
+        >
+          View
+        </button>
+      )}
       <button
         type="button"
         className="button-link"

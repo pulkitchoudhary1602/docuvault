@@ -4,7 +4,7 @@ import { useParams } from 'react-router-dom'
 import { ApiError } from '../api/client'
 import { getPublicDocument, getPublicDownloadUrl } from '../api/links'
 import type { PublicDocument } from '../api/types'
-import { fileTypeName } from '../lib/files'
+import { canView, fileTypeName } from '../lib/files'
 import { formatBytes, formatFullDate } from '../lib/format'
 import { openInNewTab } from '../lib/openInNewTab'
 
@@ -46,9 +46,15 @@ function LinkedDocument({ token }: { token: string }) {
       openInNewTab(url)
     },
   })
+  const view = useMutation({
+    mutationFn: async () => {
+      const { url } = await getPublicDownloadUrl(token, { inline: true })
+      openInNewTab(url)
+    },
+  })
 
   // It may also be turned off after the page was loaded.
-  if (hasStatus(error, 404) || hasStatus(download.error, 404)) {
+  if (hasStatus(error, 404) || hasStatus(download.error, 404) || hasStatus(view.error, 404)) {
     return (
       <Message title="This link is not available">
         It may have been turned off or replaced. Ask the person who sent it for a new one.
@@ -60,10 +66,20 @@ function LinkedDocument({ token }: { token: string }) {
       <Details
         document={data}
         downloading={download.isPending}
+        viewing={view.isPending}
         error={
-          download.error && errorMessage(download.error, 'Couldn’t start the download. Try again.')
+          (download.error &&
+            errorMessage(download.error, 'Couldn’t start the download. Try again.')) ||
+          (view.error && errorMessage(view.error, 'Couldn’t open the document. Try again.'))
         }
-        onDownload={() => download.mutate()}
+        onDownload={() => {
+          view.reset()
+          download.mutate()
+        }}
+        onView={() => {
+          download.reset()
+          view.mutate()
+        }}
       />
     )
   }
@@ -103,11 +119,13 @@ function Message({ title, children }: { title: string; children: ReactNode }) {
 interface DetailsProps {
   document: PublicDocument
   downloading: boolean
+  viewing: boolean
   error: string | null
   onDownload: () => void
+  onView: () => void
 }
 
-function Details({ document, downloading, error, onDownload }: DetailsProps) {
+function Details({ document, downloading, viewing, error, onDownload, onView }: DetailsProps) {
   return (
     <>
       <h1 className="mb-4 text-xl font-bold wrap-anywhere">{document.filename}</h1>
@@ -129,6 +147,16 @@ function Details({ document, downloading, error, onDownload }: DetailsProps) {
       >
         Download
       </button>
+      {canView(document.content_type) && (
+        <button
+          type="button"
+          className="button-quiet mt-3 w-full"
+          disabled={viewing}
+          onClick={onView}
+        >
+          View
+        </button>
+      )}
       {error && (
         <p role="alert" className="mt-3 text-danger">
           {error}

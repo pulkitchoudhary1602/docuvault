@@ -8,6 +8,7 @@ class Action(StrEnum):
     DOCUMENT_RENAMED = "document.renamed"
     DOCUMENT_DELETED = "document.deleted"
     DOCUMENT_DOWNLOADED = "document.downloaded"
+    DOCUMENT_VIEWED = "document.viewed"  # shown in the browser
     DOCUMENT_PROCESSED = "document.processed"
     DOCUMENT_FAILED = "document.failed"
     DOCUMENT_REPROCESS_REQUESTED = "document.reprocess_requested"
@@ -19,3 +20,4 @@ class Action(StrEnum):
     LINK_REGENERATED = "link.regenerated"
     LINK_DISABLED = "link.disabled"
     LINK_DOWNLOADED = "link.downloaded"
+    LINK_VIEWED = "link.viewed"

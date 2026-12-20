@@ -7,9 +7,11 @@ from app.api.deps import CurrentUser, Db
 from app.api.documents import (
     DOWNLOAD_URL_SECONDS,
     ForOwner,
+    Inline,
     RedisClient,
     Storage,
     document_not_found,
+    make_download_url,
 )
 from app.core.audit_actions import Action
 from app.core.rate_limit import FailureLimit, rate_limit
@@ -109,11 +111,11 @@ def get_public_document(document: LinkedDocument):
 
 
 @public_router.get("/download", response_model=DownloadUrl)
-def download_public_document(document: LinkedDocument, db: Db, storage: Storage):
-    url = storage.presigned_download_url(
-        document.storage_key, document.filename, DOWNLOAD_URL_SECONDS
-    )
+def download_public_document(
+    document: LinkedDocument, db: Db, storage: Storage, inline: Inline = False
+):
+    url = make_download_url(storage, document, inline)
     # Deliberately nothing about who it was.
-    audit.record(db, Action.LINK_DOWNLOADED, document)
+    audit.record(db, Action.LINK_VIEWED if inline else Action.LINK_DOWNLOADED, document)
     db.commit()
     return DownloadUrl(url=url, expires_in=DOWNLOAD_URL_SECONDS)

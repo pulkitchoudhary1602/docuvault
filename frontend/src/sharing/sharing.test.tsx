@@ -16,7 +16,12 @@ vi.mock('../api/documents')
 vi.mock('../api/links')
 vi.mock('../api/shares')
 
-const me = { id: 'me', email: 'me@example.com', role: 'user', created_at: '2026-01-01T00:00:00Z' }
+const me = {
+  id: 'me',
+  email: 'me@example.com',
+  role: 'user',
+  created_at: '2026-01-01T00:00:00Z',
+}
 
 function makeDocument(access: Access) {
   return {
@@ -54,7 +59,9 @@ function apiError(status: number, detail: string) {
 let invalidated: unknown[]
 
 function renderPage() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   const invalidate = client.invalidateQueries.bind(client)
   vi.spyOn(client, 'invalidateQueries').mockImplementation((filters, options) => {
     invalidated.push(filters?.queryKey?.[0])
@@ -97,7 +104,10 @@ beforeEach(() => {
   vi.mocked(documentsApi.listDocuments).mockResolvedValue(makePage([makeDocument('owner')]))
   vi.mocked(documentsApi.listSharedWithMe).mockResolvedValue(makePage([]))
   vi.mocked(api.listShares).mockResolvedValue([])
-  vi.mocked(linksApi.getLink).mockResolvedValue({ enabled: false, token: null })
+  vi.mocked(linksApi.getLink).mockResolvedValue({
+    enabled: false,
+    token: null,
+  })
 })
 
 describe('dialog', () => {
@@ -297,8 +307,8 @@ describe('shared with me', () => {
   }
 
   it.each([
-    ['view', 'Can view', ['Download', 'Leave']],
-    ['edit', 'Can edit', ['Download', 'Rename', 'Leave']],
+    ['view', 'Can view', ['View', 'Download', 'Leave']],
+    ['edit', 'Can edit', ['View', 'Download', 'Rename', 'Leave']],
   ] as const)('only has the allowed actions (%s)', async (access, label, actions) => {
     const row = within(await openTab(access))
     expect(row.getAllByRole('button').map((button) => button.textContent)).toEqual(actions)

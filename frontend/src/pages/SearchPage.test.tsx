@@ -35,7 +35,14 @@ function makeResult(values: Partial<SearchDocument> = {}): SearchDocument {
 function answer(values: Partial<SearchResponse> = {}) {
   const results = values.results ?? [makeResult()]
   return {
-    data: { query: 'apple', total: results.length, limit: 10, offset: 0, results, ...values },
+    data: {
+      query: 'apple',
+      total: results.length,
+      limit: 10,
+      offset: 0,
+      results,
+      ...values,
+    },
     headers: { 'X-Cache': 'MISS', 'X-Request-ID': 'req-1' },
   }
 }
@@ -63,7 +70,9 @@ function renderApp(url: string) {
     ],
     { initialEntries: [url] },
   )
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   render(
     <QueryClientProvider client={client}>
       <ToastProvider>
@@ -128,10 +137,39 @@ describe('results', () => {
   })
 
   it('can be downloaded', async () => {
-    vi.mocked(documentsApi.getDownloadUrl).mockResolvedValue({ url: 'x', expires_in: 1 })
+    vi.mocked(documentsApi.getDownloadUrl).mockResolvedValue({
+      url: 'x',
+      expires_in: 1,
+    })
     renderApp('/search?q=apple')
     await userEvent.click(await screen.findByRole('button', { name: 'Download report.pdf' }))
     expect(documentsApi.getDownloadUrl).toHaveBeenCalledWith('1')
+  })
+
+  it('can be viewed if PDF or text, but not DOCX', async () => {
+    vi.mocked(documentsApi.getDownloadUrl).mockResolvedValue({
+      url: 'x',
+      expires_in: 1,
+    })
+    const docx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    vi.mocked(searchDocuments).mockResolvedValue(
+      answer({
+        results: [
+          makeResult(),
+          makeResult({ filename: 'notes.txt', content_type: 'text/plain' }),
+          makeResult({ filename: 'letter.docx', content_type: docx }),
+        ],
+      }),
+    )
+    renderApp('/search?q=apple')
+    expect(await screen.findByRole('button', { name: 'View notes.txt' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Download letter.docx' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'View letter.docx' })).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: 'View report.pdf' }))
+    expect(documentsApi.getDownloadUrl).toHaveBeenCalledWith('1', {
+      inline: true,
+    })
   })
 
   it('have an empty state', async () => {
@@ -155,7 +193,11 @@ describe('results', () => {
 
   it('show a toast when the rate limit is reached', async () => {
     vi.mocked(searchDocuments).mockRejectedValue(
-      new ApiError({ status: 429, message: 'Rate limit reached.', retryAfter: 12 }),
+      new ApiError({
+        status: 429,
+        message: 'Rate limit reached.',
+        retryAfter: 12,
+      }),
     )
     renderApp('/search?q=apple')
     expect(

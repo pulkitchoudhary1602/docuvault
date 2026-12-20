@@ -59,7 +59,9 @@ function makePage<T>(items: T[], total = items.length, offset = 0) {
 }
 
 function renderApp(url = '/activity') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   const router = createMemoryRouter(
     [
       {
@@ -137,6 +139,8 @@ describe('sentences', () => {
     ['link.regenerated', {}, 'You created a new link for a.pdf'],
     ['link.disabled', {}, 'You turned off the link for a.pdf'],
     ['link.downloaded', { actor_email: null }, 'Someone downloaded a.pdf using the link'],
+    ['document.viewed', {}, 'You viewed a.pdf'],
+    ['link.viewed', { actor_email: null }, 'Someone viewed a.pdf using the link'],
     ['document.eaten', {}, 'Something happened to a.pdf'],
     ['constructor', {}, 'Something happened to a.pdf'],
   ])('%s %j', (action, values, sentence) => {
@@ -246,17 +250,21 @@ describe('filters', () => {
     expect(url()).toBe(`/activity?document=${OTHER_ID}`)
     await waitFor(() => expect(lastQuery()).toMatchObject({ documentId: OTHER_ID, offset: 0 }))
 
-    await userEvent.selectOptions(screen.getByLabelText('Type'), 'Downloads')
+    await userEvent.selectOptions(screen.getByLabelText('Type'), 'Downloads and views')
     expect(url()).toBe(`/activity?document=${OTHER_ID}&type=downloads`)
-    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-01-30' } })
-    fireEvent.change(screen.getByLabelText('To'), { target: { value: '2026-01-31' } })
+    fireEvent.change(screen.getByLabelText('From'), {
+      target: { value: '2026-01-30' },
+    })
+    fireEvent.change(screen.getByLabelText('To'), {
+      target: { value: '2026-01-31' },
+    })
     expect(url()).toBe(
       `/activity?document=${OTHER_ID}&type=downloads&from=2026-01-30&to=2026-01-31`,
     )
     await waitFor(() =>
       expect(lastQuery()).toEqual({
         documentId: OTHER_ID,
-        actions: ['document.downloaded', 'link.downloaded'],
+        actions: ['document.downloaded', 'link.downloaded', 'document.viewed', 'link.viewed'],
         since: new Date(2026, 0, 30).toISOString(),
         until: new Date(2026, 1, 1).toISOString(), // the 31st is included
         limit: 20,
@@ -315,7 +323,13 @@ describe('filters', () => {
     'page=99999999999',
   ])('fall back to the defaults (%s)', (url) => {
     const filters = readFilters(new URLSearchParams(url))
-    expect(filters).toEqual({ document: '', group: '', from: '', to: '', page: 1 })
+    expect(filters).toEqual({
+      document: '',
+      group: '',
+      from: '',
+      to: '',
+      page: 1,
+    })
     expect(toQuery(filters)).toEqual({ actions: [], limit: 20, offset: 0 })
   })
 
@@ -337,9 +351,15 @@ describe('filters', () => {
 describe('dialog', () => {
   const open = async () => {
     const app = renderApp('/')
-    const button = await screen.findByRole('button', { name: 'Activity of a.pdf' })
+    const button = await screen.findByRole('button', {
+      name: 'Activity of a.pdf',
+    })
     await userEvent.click(button)
-    return { ...app, button, dialog: screen.getByRole('dialog', { name: 'Activity for a.pdf' }) }
+    return {
+      ...app,
+      button,
+      dialog: screen.getByRole('dialog', { name: 'Activity for a.pdf' }),
+    }
   }
 
   it('shows the latest events', async () => {

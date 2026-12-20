@@ -20,7 +20,9 @@ const DETAILS = {
 
 describe('page', () => {
   function renderPage() {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
     render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[`/s/${TOKEN}`]}>
@@ -78,6 +80,59 @@ describe('page', () => {
     })
   })
 
+  it('views a PDF in the browser', async () => {
+    vi.mocked(api.getPublicDownloadUrl).mockResolvedValue({
+      url: 'http://files.test/x',
+      expires_in: 300,
+    })
+    const links: HTMLAnchorElement[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      links.push(this)
+    })
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'View' }))
+
+    await waitFor(() => expect(links).toHaveLength(1))
+    expect(api.getPublicDownloadUrl).toHaveBeenCalledWith(TOKEN, {
+      inline: true,
+    })
+    expect(links[0]).toMatchObject({
+      href: 'http://files.test/x',
+      rel: 'noopener noreferrer',
+    })
+  })
+
+  it.each([
+    ['notes.txt', 'text/plain', true],
+    [
+      'letter.docx',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      false,
+    ],
+  ])('offers view for %s: %s', async (filename, content_type, offered) => {
+    vi.mocked(api.getPublicDocument).mockResolvedValue({
+      ...DETAILS,
+      filename,
+      content_type,
+    })
+    renderPage()
+    expect(await downloadButton()).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'View' }) !== null).toBe(offered)
+  })
+
+  it.each([
+    [415, 'Couldn’t open the document. Try again.'],
+    [429, 'Too many requests, try again in a moment.'],
+    [404, 'This link is not available'],
+  ])('explains why viewing fails (%d)', async (status, message) => {
+    vi.mocked(api.getPublicDownloadUrl).mockRejectedValue(error(status))
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'View' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+  })
+
   it('has one message for all links that do not work', async () => {
     vi.mocked(api.getPublicDocument).mockRejectedValue(error(404))
     renderPage()
@@ -115,7 +170,12 @@ describe('page', () => {
 })
 
 describe('in the app', () => {
-  const USER = { id: '1', email: 'me@example.com', role: 'user', created_at: '2026-01-01' }
+  const USER = {
+    id: '1',
+    email: 'me@example.com',
+    role: 'user',
+    created_at: '2026-01-01',
+  }
   // A different one for each test, because the app keeps its cache.
   let token = ''
   let tokenCount = 0
@@ -126,11 +186,13 @@ describe('in the app', () => {
     token = `abc.${++tokenCount}`
     vi.mocked(api.getPublicDocument).mockRestore()
     vi.mocked(api.getPublicDownloadUrl).mockRestore()
-    fetchMock.mockReset().mockImplementation(async (input) =>
-      String(input).startsWith('/api/public/')
-        ? new Response(JSON.stringify(body), { status })
-        : new Response(JSON.stringify(USER)),
-    )
+    fetchMock
+      .mockReset()
+      .mockImplementation(async (input) =>
+        String(input).startsWith('/api/public/')
+          ? new Response(JSON.stringify(body), { status })
+          : new Response(JSON.stringify(USER)),
+      )
     vi.stubGlobal('fetch', fetchMock)
     window.history.pushState(null, '', `/s/${token}`)
     render(<App />)

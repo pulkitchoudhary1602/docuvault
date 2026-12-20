@@ -35,7 +35,9 @@ function makePage<T extends DocumentRead>(items: T[], total = items.length, offs
 }
 
 function renderPage() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   return render(
     <QueryClientProvider client={client}>
       <ToastProvider>
@@ -137,7 +139,11 @@ describe('list', () => {
   it('leaves a page that no longer exists', async () => {
     let total = 11
     vi.mocked(api.listDocuments).mockImplementation(async ({ offset }) =>
-      makePage(offset < total ? [makeDocument({ filename: `from-${offset}.txt` })] : [], total, offset),
+      makePage(
+        offset < total ? [makeDocument({ filename: `from-${offset}.txt` })] : [],
+        total,
+        offset,
+      ),
     )
     vi.mocked(api.deleteDocument).mockImplementation(async () => {
       total = 10
@@ -155,7 +161,11 @@ describe('list', () => {
   it('only polls while something is processing', () => {
     const getInterval = useDocumentsPolling()
     const intervalFor = (...statuses: DocumentRead['status'][]) =>
-      getInterval({ state: { data: makePage(statuses.map((status) => makeDocument({ status }))) } })
+      getInterval({
+        state: {
+          data: makePage(statuses.map((status) => makeDocument({ status }))),
+        },
+      })
 
     expect(intervalFor('ready', 'processing')).toBe(3000)
     expect(intervalFor('ready', 'failed')).toBe(false)
@@ -177,8 +187,8 @@ describe('access', () => {
       within(await screen.findByRole('row', { name }))
         .getAllByRole('button')
         .map((button) => button.textContent)
-    expect(await buttons(/view\.txt/)).toEqual(['Download', 'Leave'])
-    expect(await buttons(/edit\.txt/)).toEqual(['Download', 'Rename', 'Leave'])
+    expect(await buttons(/view\.txt/)).toEqual(['View', 'Download', 'Leave'])
+    expect(await buttons(/edit\.txt/)).toEqual(['View', 'Download', 'Rename', 'Leave'])
     expect(screen.getAllByText('owner@example.com')).toHaveLength(2)
     expect(screen.getByText('Can view')).toBeInTheDocument()
     expect(screen.queryByText(/Drop files/)).toBeNull()
@@ -186,11 +196,70 @@ describe('access', () => {
 
   it('gives the owner all actions', async () => {
     renderPage()
-    for (const action of ['Download', 'Share', 'Rename', 'Delete']) {
-      expect(
-        await screen.findByRole('button', { name: `${action} notes.txt` }),
-      ).toBeInTheDocument()
+    for (const action of ['View', 'Download', 'Share', 'Rename', 'Delete']) {
+      expect(await screen.findByRole('button', { name: `${action} notes.txt` })).toBeInTheDocument()
     }
+  })
+})
+
+describe('view', () => {
+  it.each([
+    ['report.pdf', 'application/pdf'],
+    ['notes.txt', 'text/plain'],
+  ])('is offered for %s', async (filename, content_type) => {
+    vi.mocked(api.listDocuments).mockResolvedValue(
+      makePage([makeDocument({ filename, content_type })]),
+    )
+    renderPage()
+    expect(await screen.findByRole('button', { name: `View ${filename}` })).toBeInTheDocument()
+  })
+
+  it('is not offered for DOCX', async () => {
+    const content_type = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    vi.mocked(api.listDocuments).mockResolvedValue(
+      makePage([makeDocument({ filename: 'letter.docx', content_type })]),
+    )
+    renderPage()
+    expect(await screen.findByRole('button', { name: 'Download letter.docx' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'View letter.docx' })).toBeNull()
+  })
+
+  it('opens the file in the browser with inline=true', async () => {
+    vi.mocked(api.getDownloadUrl).mockResolvedValue({
+      url: 'http://files.test/x',
+      expires_in: 1,
+    })
+    const links: HTMLAnchorElement[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      links.push(this)
+    })
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'View notes.txt' }))
+
+    await waitFor(() => expect(links).toHaveLength(1))
+    expect(api.getDownloadUrl).toHaveBeenCalledWith('1', { inline: true })
+    expect(links[0]).toMatchObject({
+      href: 'http://files.test/x',
+      rel: 'noopener noreferrer',
+    })
+  })
+
+  it('shows a toast when the server refuses', async () => {
+    vi.mocked(api.getDownloadUrl).mockRejectedValue(
+      new ApiError({
+        status: 415,
+        message: 'Only PDF and text files can be viewed in the browser',
+      }),
+    )
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'View notes.txt' }))
+    expect(
+      await screen.findByText(
+        'Couldn’t open notes.txt: Only PDF and text files can be viewed in the browser',
+      ),
+    ).toBeInTheDocument()
   })
 })
 
@@ -198,7 +267,9 @@ describe('rename', () => {
   async function startRenaming() {
     renderPage()
     await userEvent.click(await screen.findByRole('button', { name: 'Rename notes.txt' }))
-    const input = screen.getByRole('textbox', { name: 'New name for notes.txt' })
+    const input = screen.getByRole('textbox', {
+      name: 'New name for notes.txt',
+    })
     await userEvent.clear(input)
     return input
   }
@@ -247,7 +318,10 @@ describe('delete', () => {
 })
 
 it('downloads in a new tab', async () => {
-  vi.mocked(api.getDownloadUrl).mockResolvedValue({ url: 'http://files.test/x', expires_in: 300 })
+  vi.mocked(api.getDownloadUrl).mockResolvedValue({
+    url: 'http://files.test/x',
+    expires_in: 300,
+  })
   const links: HTMLAnchorElement[] = []
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
     this: HTMLAnchorElement,
@@ -284,7 +358,9 @@ describe('upload', () => {
     await screen.findByText('notes.txt')
 
     fireEvent.drop(screen.getByText(/Drop files/), {
-      dataTransfer: { files: ['a.txt', 'virus.exe', 'b.txt', 'c.txt'].map(file) },
+      dataTransfer: {
+        files: ['a.txt', 'virus.exe', 'b.txt', 'c.txt'].map(file),
+      },
     })
 
     expect(await screen.findByText('Uploaded c.txt')).toBeInTheDocument()

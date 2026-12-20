@@ -6,6 +6,7 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Query,
     Response,
     UploadFile,
     status,
@@ -39,7 +40,7 @@ from app.services.access import (
 )
 from app.services.cache import bump_search_version
 from app.services.notifications import EventBus, get_event_bus
-from app.services.storage import StorageService, get_storage
+from app.services.storage import INLINE_CONTENT_TYPES, StorageService, get_storage
 
 DOWNLOAD_URL_SECONDS = 300
 
@@ -189,15 +190,43 @@ def rename_document(
     return DocumentRead.from_document(document, access)
 
 
+# inline=true: a link that shows the file in the browser, instead of downloading it
+Inline = Annotated[
+    bool, Query(description="Show the file in the browser. Only for PDF and text files")
+]
+
+
+def make_download_url(storage: StorageService, document: Document, inline: bool) -> str:
+    """Call this only after the access checks."""
+    if not inline:
+        return storage.presigned_download_url(
+            document.storage_key, document.filename, DOWNLOAD_URL_SECONDS
+        )
+    if document.content_type not in INLINE_CONTENT_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Only PDF and text files can be viewed in the browser",
+        )
+    return storage.presigned_download_url(
+        document.storage_key,
+        document.filename,
+        DOWNLOAD_URL_SECONDS,
+        inline_type=document.content_type,
+    )
+
+
 @router.get("/{document_id}/download", response_model=DownloadUrl)
 def download_document(
-    document_access: ForView, user: CurrentUser, db: Db, storage: Storage
+    document_access: ForView,
+    user: CurrentUser,
+    db: Db,
+    storage: Storage,
+    inline: Inline = False,
 ):
     document, _ = document_access
-    url = storage.presigned_download_url(
-        document.storage_key, document.filename, DOWNLOAD_URL_SECONDS
-    )
-    audit.record(db, Action.DOCUMENT_DOWNLOADED, document, actor=user)
+    url = make_download_url(storage, document, inline)
+    action = Action.DOCUMENT_VIEWED if inline else Action.DOCUMENT_DOWNLOADED
+    audit.record(db, action, document, actor=user)
     db.commit()
     return DownloadUrl(url=url, expires_in=DOWNLOAD_URL_SECONDS)
 

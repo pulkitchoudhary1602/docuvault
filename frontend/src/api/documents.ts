@@ -30,9 +30,10 @@ export function deleteDocument(id: string) {
   return request<void>(`/documents/${id}`, { method: 'DELETE' })
 }
 
-/** Get a link that downloads the file. It works for a few minutes. */
-export function getDownloadUrl(id: string) {
-  return request<DownloadUrl>(`/documents/${id}/download`)
+/** Get a link that downloads the file, or with inline shows it in the browser (PDF and text
+ * only). It works for a few minutes. */
+export function getDownloadUrl(id: string, { inline = false }: { inline?: boolean } = {}) {
+  return request<DownloadUrl>(`/documents/${id}/download${inline ? '?inline=true' : ''}`)
 }
 
 interface UploadOptions {

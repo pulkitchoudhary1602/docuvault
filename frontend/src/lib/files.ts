@@ -14,6 +14,14 @@ export function hasAllowedExtension(filename: string): boolean {
   return ALLOWED_EXTENSIONS.includes(splitFilename(filename).extension.toLowerCase())
 }
 
+// Keep the same as INLINE_CONTENT_TYPES on the server, which refuses other types (415).
+export const VIEWABLE_CONTENT_TYPES = ['application/pdf', 'text/plain']
+
+/** Whether the browser can show the file, instead of downloading it. */
+export function canView(contentType: string): boolean {
+  return VIEWABLE_CONTENT_TYPES.includes(contentType.split(';')[0].trim().toLowerCase())
+}
+
 export function fileTypeName(filename: string): string {
   const { extension } = splitFilename(filename)
   return TYPE_NAMES[extension.toLowerCase()] ?? extension.slice(1).toUpperCase()

@@ -58,7 +58,18 @@ app.{$DOMAIN} {
 # File downloads. The rest of the storage API isn't public: only links that the app has signed.
 files.{$DOMAIN} {
 	import headers
+	# Files can't run scripts or load anything. "sandbox" also stops the browser's PDF viewer...
 	header Content-Security-Policy "default-src 'none'; sandbox"
+	# ...so a PDF that the app signed for viewing (inline) gets the same without it. object-src:
+	# the viewer shows the PDF in an embedded element. Only this response, and only after it
+	# arrived (a response matcher), so that every other one keeps the policy above.
+	header {
+		Content-Security-Policy "default-src 'none'; object-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		match {
+			header Content-Type application/pdf
+			header Content-Disposition inline*
+		}
+	}
 
 	@download {
 		method GET

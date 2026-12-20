@@ -136,3 +136,16 @@ export function useDownloadDocument() {
       toast.error(`Couldn’t download ${document.filename}: ${errorText(error)}`),
   })
 }
+
+/** Opens a PDF or text file in a new tab, instead of downloading it. */
+export function useViewDocument() {
+  const toast = useToast()
+  return useMutation({
+    mutationFn: async (document: Pick<ListedDocument, 'id' | 'filename'>) => {
+      const { url } = await api.getDownloadUrl(document.id, { inline: true })
+      openInNewTab(url)
+    },
+    onError: (error, document) =>
+      toast.error(`Couldn’t open ${document.filename}: ${errorText(error)}`),
+  })
+}

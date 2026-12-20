@@ -8,6 +8,17 @@ from botocore.exceptions import ClientError
 
 from app.core.config import settings
 
+# The only types that may be shown in the browser instead of downloaded, and the
+# Content-Type to show them with. None: the one stored with the file.
+INLINE_CONTENT_TYPES: dict[str, str | None] = {
+    "application/pdf": None,
+    "text/plain": "text/plain; charset=utf-8",
+}
+
+
+class InlineNotAllowedError(ValueError):
+    """Files of this type may only be downloaded."""
+
 
 class StorageService:
     """Stores files in an S3-compatible service (RustFS)."""
@@ -85,19 +96,33 @@ class StorageService:
         self.client.delete_object(Bucket=self.bucket, Key=key)
 
     def presigned_download_url(
-        self, key: str, filename: str, expires_seconds: int = 300
+        self,
+        key: str,
+        filename: str,
+        expires_seconds: int = 300,
+        inline_type: str | None = None,
     ) -> str:
-        """Return a temporary link that downloads the file without logging in."""
+        """Return a temporary link that downloads the file without logging in.
+
+        With inline_type (the file's stored content type), the browser shows the file instead.
+        Raises InlineNotAllowedError if that type isn't in INLINE_CONTENT_TYPES.
+        """
+        params = {"Bucket": self.bucket, "Key": key}
+        if inline_type is None:
+            kind = "attachment"
+        else:
+            if inline_type not in INLINE_CONTENT_TYPES:
+                raise InlineNotAllowedError(inline_type)
+            kind = "inline"
+            content_type = INLINE_CONTENT_TYPES[inline_type]
+            if content_type:
+                params["ResponseContentType"] = content_type
         # filename* carries non-English characters; quote() escapes them.
-        disposition = f"attachment; filename*=UTF-8''{quote(filename, safe='')}"
+        params["ResponseContentDisposition"] = (
+            f"{kind}; filename*=UTF-8''{quote(filename, safe='')}"
+        )
         return self.public_client.generate_presigned_url(
-            "get_object",
-            Params={
-                "Bucket": self.bucket,
-                "Key": key,
-                "ResponseContentDisposition": disposition,
-            },
-            ExpiresIn=expires_seconds,
+            "get_object", Params=params, ExpiresIn=expires_seconds
         )
 
 

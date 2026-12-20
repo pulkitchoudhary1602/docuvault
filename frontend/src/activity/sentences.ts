@@ -23,6 +23,8 @@ export function describeEvent(event: ActivityEvent, myEmail: string | undefined)
       return `${actor} deleted ${filename}`
     case 'document.downloaded':
       return `${actor} downloaded ${filename}`
+    case 'document.viewed':
+      return `${actor} viewed ${filename}`
     case 'document.processed':
       return `${filename} finished processing`
     case 'document.failed':
@@ -49,6 +51,8 @@ export function describeEvent(event: ActivityEvent, myEmail: string | undefined)
       return `${actor} turned off the link for ${filename}`
     case 'link.downloaded':
       return `${actor} downloaded ${filename} using the link`
+    case 'link.viewed':
+      return `${actor} viewed ${filename} using the link`
     default: // the server may be newer than this page
       return `Something happened to ${filename}`
   }
