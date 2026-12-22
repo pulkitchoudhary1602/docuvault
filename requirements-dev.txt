@@ -10,5 +10,5 @@ pluggy==1.7.0
 Pygments==2.21.0
 pytest==9.2.0
 pytest-cov==7.1.0
-ruff==0.17.6
+ruff==0.17.8
 sortedcontainers==2.4.0
